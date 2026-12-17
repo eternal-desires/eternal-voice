@@ -1,0 +1,4 @@
+* text=auto
+# Keep the bundled driver package byte for byte.
+*.zip binary
+*.png binary

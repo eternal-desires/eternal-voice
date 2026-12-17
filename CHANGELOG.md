@@ -1,0 +1,10 @@
+# Changes
+
+## 1.2.0
+
+The first version on GitHub, and the first one called Eternal Voice.
+
+- Updates itself. It looks for a new version once a day and installs it when no app is listening to you. If a new version
+  doesn't start, the old one comes back.
+- Settings has a button to check for updates, and a switch to turn the automatic ones off.
+- The setup offers to install VB-CABLE, so you don't need another program for the virtual microphone.
