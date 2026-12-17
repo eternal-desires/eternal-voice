@@ -80,16 +80,14 @@ pub fn uninstall() -> io::Result<()> {
     let _ = std::fs::remove_file(shortcut());
     let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &listing()) };
     let folder = folder();
-    if std::env::current_exe()?.starts_with(&folder) {
-        // A running program can't delete itself, so leave that to someone who waits a moment.
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd.exe")
-            .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", folder.display()))
-            .current_dir(var("SystemRoot"))
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
-    } else if folder.exists() {
+    let me = std::env::current_exe()?;
+    if me.starts_with(&folder) {
+        // A running program can't delete itself, but it can step aside. Windows clears that folder
+        // out now and then.
+        let aside = format!("{} removed {}.exe", name(), std::process::id());
+        std::fs::rename(&me, std::env::temp_dir().join(aside))?;
+    }
+    if folder.exists() {
         patiently(|| std::fs::remove_dir_all(&folder))?;
     }
     Ok(())

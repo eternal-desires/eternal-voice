@@ -14,12 +14,15 @@ use crate::{install, log};
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::io::{Error, Result};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::*;
+use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode};
+use windows::Win32::System::Threading::CREATE_DEFAULT_ERROR_MODE;
 use windows::core::{HSTRING, PCWSTR, w};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -308,10 +311,9 @@ fn swap(show_window: bool) -> Result<()> {
 
 fn put_back() -> Result<()> {
     let exe = install::exe();
-    if exe.exists() {
-        std::fs::create_dir_all(waiting())?;
-        std::fs::rename(&exe, waiting().join("rejected.exe"))?;
-    }
+    // An antivirus program may have locked the new one or taken it away, so this may fail.
+    let _ = std::fs::create_dir_all(waiting());
+    let _ = std::fs::rename(&exe, waiting().join("rejected.exe"));
     std::fs::rename(previous(), exe)
 }
 
@@ -336,7 +338,13 @@ pub fn hand_over(show_window: bool) -> Result<()> {
 /// Starts the new version and waits until it answers.
 fn try_out(exe: &Path) -> Result<()> {
     const PATIENCE: Duration = Duration::from_secs(30);
-    let mut child = std::process::Command::new(exe).args(["--background", "--updated"]).spawn()?;
+    // If the file is no good, Windows would show a message and wait until somebody closes it. That
+    // would hold up the way back to the old version.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
+    let mut child = std::process::Command::new(exe)
+        .args(["--background", "--updated"])
+        .creation_flags(CREATE_DEFAULT_ERROR_MODE.0)
+        .spawn()?;
     let (send, answers) = channel();
     std::thread::spawn(move || {
         let quiet = Request { seen_notice: u64::MAX, ..Default::default() };

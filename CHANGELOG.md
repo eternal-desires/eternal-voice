@@ -1,6 +1,6 @@
 # Changes
 
-## 1.2.0
+## 1.2.1
 
 The first version on GitHub, and the first one called Eternal Voice.
 

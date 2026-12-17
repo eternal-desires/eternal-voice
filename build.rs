@@ -20,6 +20,10 @@ fn main() {
         .set_icon(path.to_str().unwrap())
         .set("ProductName", "Eternal Voice")
         .set("FileDescription", "Eternal Voice")
+        .set("CompanyName", "eternal-desires")
+        .set("LegalCopyright", "Copyright 2026 eternal-desires")
+        .set("OriginalFilename", "EternalVoice.exe")
+        .set("InternalName", "eternal-voice")
         .set_manifest(MANIFEST)
         .compile()
         .unwrap();

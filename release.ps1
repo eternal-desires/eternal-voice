@@ -45,6 +45,11 @@ foreach ($encoding in [Text.Encoding]::GetEncoding(28591), [Text.Encoding]::Unic
     if ($encoding.GetString($bytes) -match "\\Users\\|$([regex]::Escape($env:USERNAME))\\") { throw "$setup contains private paths" }
 }
 
+# Antivirus programs distrust new, unsigned programs, and sometimes take one for malware by mistake.
+$defender = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" | Sort-Object FullName | Select-Object -Last 1
+$scan = & $defender.FullName -Scan -ScanType 3 -File "$PSScriptRoot\$setup" -DisableRemediation | Out-String
+if ($scan -notmatch 'found no threats') { throw "Windows Defender doesn't like ${setup}:`n$scan" }
+
 $public = & tools\sign.ps1 -Setup $setup -Version $version -To "$PSScriptRoot\$about"
 if (-not (Select-String -Path src\update.rs -SimpleMatch "const KEY: &str = `"$public`"" -Quiet)) { throw 'The release key is not the one that the app trusts' }
 & tools\licences.ps1 -To "$PSScriptRoot\$licences"
