@@ -78,6 +78,7 @@ Measured on the PC it was written on:
 | Launch until keybinds work | 19 to 33 ms |
 | Key press until the virtual microphone carries the sound, through VB-CABLE | 120 to 129 ms |
 | The same through Voicemod's virtual microphone | 35 to 71 ms |
+| Delay of your voice, through VB-CABLE | 113 to 135 ms |
 | Background memory (private) | about 4 MB |
 | Background CPU while carrying the mic | 0.2 to 0.3% of one core |
 | Window memory, while open | about 100 MB |

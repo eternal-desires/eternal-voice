@@ -245,9 +245,11 @@ fn e2e_gets_the_virtual_microphone_back() {
     }
 }
 
-/// Finds where `out` follows `input`, up to 120 ms behind: (how alike they are, gain, delay in ms).
+/// 300 ms.
+const LATEST: usize = 14_400;
+
+/// Finds where `out` follows `input`, up to `LATEST` behind: (how alike they are, gain, delay in ms).
 fn best_match(input: &[f32], out: &[f32]) -> (f32, f32, f32) {
-    const LATEST: usize = 5760;
     let n = input.len().min(out.len()) - LATEST;
     let power = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>();
     let a = &input[..n];
@@ -284,20 +286,30 @@ fn e2e_the_microphone_reaches_the_virtual_microphone() {
         real.read(|_| {}).unwrap();
         virt.read(|_| {}).unwrap();
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(4) {
+        while start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(3));
             real.read(|s| a.extend_from_slice(s)).unwrap();
             virt.read(|s| b.extend_from_slice(s)).unwrap();
         }
-        let (alike, gain, delay) = best_match(&a, &b);
-        let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
-        if rms(&a) < 1e-4 {
+        // Compare a quarter of a second at a time. The delay can shift by a few samples over a
+        // longer time, and nobody hears that, but it would look like a different sound.
+        const SLICE: usize = 12_000;
+        let power = |s: &[f32]| s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32;
+        let slices = (0..(a.len().min(b.len()) - LATEST) / SLICE).map(|i| i * SLICE..(i + 1) * SLICE + LATEST);
+        let loud = slices.filter(|r| power(&a[r.start..r.start + SLICE]).sqrt() > 1e-4);
+        let found: Vec<_> = loud.map(|r| best_match(&a[r.clone()], &b[r])).collect();
+        if found.len() < 5 {
             println!("muted {muted}: the room is too quiet to compare anything");
             continue;
         }
-        println!("muted {muted}: {:.0}% alike, gain {gain:.2}, {delay:.1} ms behind", alike * 100.0);
-        if !muted {
-            assert!(alike > 0.6 && (0.8..1.25).contains(&gain), "the microphone didn't come through");
+        let good = found.iter().filter(|f| f.0 > 0.9 && (0.8..1.25).contains(&f.1)).count();
+        let delays = || found.iter().map(|f| f.2);
+        let (least, most) = (delays().fold(f32::MAX, f32::min), delays().fold(0.0, f32::max));
+        println!("muted {muted}: {good} of {} slices match, {least:.1} to {most:.1} ms behind", found.len());
+        if muted {
+            assert_eq!(good, 0, "muting doesn't work");
+        } else {
+            assert!(good * 4 >= found.len() * 3, "the microphone didn't come through");
         }
     }
 }
