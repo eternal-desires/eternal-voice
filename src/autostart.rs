@@ -1,8 +1,9 @@
 //! Starting with Windows.
 //!
 //! Windows holds back everything in the usual "Run" list until the desktop has settled, then works
-//! through it one by one. A logon task starts right away, so Eternal Voice uses that and only falls
-//! back to the Run list where tasks aren't allowed.
+//! through it one by one. A logon task starts right away, so Eternal Voice uses that. The Run list
+//! is a backup: by the time it gets there the task has usually started Eternal Voice, and the second
+//! copy just ends.
 
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -58,30 +59,35 @@ pub fn set(exe: &Path, on: bool) -> Result<()> {
         }
         return remove_from_run_list();
     }
+    // Always a new task. Updating one that an antivirus program took apart can leave it looking
+    // fine while it never runs.
     let none = VARIANT::default();
     let added = folder().and_then(|f| unsafe {
+        if task().is_some() {
+            f.DeleteTask(&BSTR::from(&name), 0)?;
+        }
         f.RegisterTask(
             &BSTR::from(&name),
             &BSTR::from(task_xml(&exe)),
-            TASK_CREATE_OR_UPDATE.0,
+            TASK_CREATE.0,
             &none,
             &none,
             TASK_LOGON_INTERACTIVE_TOKEN,
             &none,
         )
     });
-    match added {
-        Ok(_) => remove_from_run_list(),
-        Err(e) => {
-            crate::log!("autostart: no logon task ({e}), using the Run list");
-            add_to_run_list(&exe)
-        }
+    if let Err(e) = added {
+        crate::log!("autostart: no logon task ({e}), only the Run list");
     }
+    add_to_run_list(&exe)
 }
 
-/// Points an existing entry at this exe if the one it names is gone.
+/// Points the entries at this exe if the one they name is gone, and adds the backup that versions
+/// before 1.2.2 didn't have. That also gives them a new task.
 pub fn repair() {
-    if current().is_some_and(|exe| !exe.exists())
+    let wrong = current().is_some_and(|exe| !exe.exists());
+    let half = task().is_some() && run_entry().is_none();
+    if (wrong || half)
         && let Err(e) = set(&std::env::current_exe().unwrap_or_default(), true)
     {
         crate::log!("autostart: couldn't update: {e}");
@@ -129,7 +135,7 @@ fn run_entry() -> Option<String> {
 
 fn add_to_run_list(exe: &str) -> Result<()> {
     let name = HSTRING::from(name());
-    let value = HSTRING::from(format!("\"{exe}\" --background"));
+    let value = HSTRING::from(format!("\"{exe}\" --background --backup"));
     let bytes = (value.len() as u32 + 1) * 2;
     unsafe {
         let data = Some(value.as_ptr() as *const _);

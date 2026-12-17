@@ -1,5 +1,10 @@
 # Changes
 
+## 1.2.2
+
+- Starts with Windows again after an antivirus program has removed and restored it. Its sign-in task is now made new each
+  time instead of being updated, and the usual startup list is a backup in case the task doesn't run.
+
 ## 1.2.1
 
 The first version on GitHub, and the first one called Eternal Voice.

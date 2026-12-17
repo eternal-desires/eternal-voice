@@ -85,7 +85,7 @@ Measured on the PC it was written on:
 
 - VB-CABLE's part of the delay is its own buffer of 7168 samples. `VBCABLE_ControlPanel.exe` in
   `C:\Program Files\VB\CABLE` can make it smaller, but too small a buffer crackles.
-- It starts from a logon task, because Windows delays programs in the usual startup list.
+- It starts from a logon task, because Windows delays programs in the usual startup list. That list is only a backup.
 - It only opens your microphone while some app listens to the virtual one, or while Eternal Voice's window is open.
 - `%APPDATA%\Eternal Voice\eternal-voice.log` notes how long each start took, and how long after you signed in it was
   ready.

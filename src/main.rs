@@ -37,6 +37,10 @@ fn main() {
         [] => start(true, false),
         ["--background"] => start(false, false),
         ["--background", "--updated"] => start(false, true),
+        ["--background", "--backup"] => {
+            // Started from the Run list. Mostly the logon task was quicker and this copy just ends.
+            start(false, false);
+        }
         ["hand-over", ref rest @ ..] => {
             let shown = rest.contains(&"--window");
             let result = update::hand_over(shown);
@@ -82,6 +86,9 @@ fn start(show_window: bool, updated: bool) {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     log::open(dir.join("eternal-voice.log"));
+    if std::env::args().any(|a| a == "--backup") {
+        log!("started by the Run list, not by the logon task");
+    }
     if update::install_waiting(show_window) {
         return;
     }
