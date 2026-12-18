@@ -5,10 +5,12 @@ mod drive;
 mod editor;
 mod link;
 mod look;
+mod modern;
 mod pads;
 mod settings;
 mod strip;
 mod system;
+mod tiles;
 mod widgets;
 
 use crate::keys::Bind;
@@ -43,6 +45,14 @@ pub struct Window {
     /// A hold-to-play pad under the mouse button.
     held: Option<u64>,
     focus: u64,
+    prefs: Prefs,
+    /// What "Sounds for you" was before "Mute for me" turned it down.
+    unmuted: Option<f32>,
+    logo: Option<egui::TextureHandle>,
+    /// Every icon style, for choosing one in the settings.
+    icon_styles: Vec<egui::TextureHandle>,
+    /// The taskbar still shows another icon style than the one chosen.
+    icon_pending: bool,
 }
 
 /// What's being dragged to a new place.
@@ -52,25 +62,50 @@ enum Dragged {
     Board(u64),
 }
 
+/// How sounds are shown in the modern layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Tiles {
+    #[default]
+    Large,
+    Small,
+    List,
+}
+
+/// What the window remembers about itself: its size, and how its contents are arranged.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Geometry {
+#[serde(default)]
+struct Prefs {
     width: f32,
     height: f32,
     maximized: bool,
+    layout: Layout,
+    tiles: Tiles,
+    /// The modern layout's list of sections shows only icons.
+    narrow: bool,
+    /// The icon style last shown, so the taskbar has the right one before the settings arrive.
+    icon: u8,
 }
 
-impl Default for Geometry {
+impl Default for Prefs {
     fn default() -> Self {
-        Self { width: 1080.0, height: 700.0, maximized: false }
+        Self {
+            width: 1180.0,
+            height: 720.0,
+            maximized: false,
+            layout: Layout::default(),
+            tiles: Tiles::default(),
+            narrow: false,
+            icon: 0,
+        }
     }
 }
 
-impl Geometry {
+impl Prefs {
     fn load() -> Option<Self> {
         serde_json::from_slice(&std::fs::read(geometry_file()).ok()?).ok()
     }
-    fn size(&self) -> Vec2 {
-        vec2(self.width, self.height)
+    fn save(&self) {
+        let _ = std::fs::write(geometry_file(), serde_json::to_vec(self).unwrap_or_default());
     }
 }
 
@@ -79,27 +114,26 @@ fn geometry_file() -> std::path::PathBuf {
 }
 
 pub fn run() {
-    let g = Geometry::load().unwrap_or_default();
-    let icon = egui::IconData { rgba: crate::icon::render(64, false), width: 64, height: 64 };
+    let g = Prefs::load().unwrap_or_default();
+    let icon = icon_data(g.icon);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Eternal Voice")
             .with_inner_size([g.width, g.height])
             .with_min_inner_size([880.0, 560.0])
             .with_maximized(g.maximized)
-            .with_icon(icon),
+            .with_icon(std::sync::Arc::new(icon)),
         centered: true,
         ..Default::default()
     };
     let result = eframe::run_native(
         "Eternal Voice",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             install(&cc.egui_ctx);
             let (link, config, status) =
                 Link::open(&cc.egui_ctx).ok_or("Eternal Voice isn't running in the background.")?;
-            apply_theme(&cc.egui_ctx, config.settings.theme);
-            Ok(Box::new(Window {
+            let mut window = Window {
                 link,
                 config,
                 focus: status.focus,
@@ -110,7 +144,15 @@ pub fn run() {
                 naming: None,
                 toasts: vec![],
                 held: None,
-            }))
+                prefs: g,
+                unmuted: None,
+                logo: None,
+                icon_styles: vec![],
+                icon_pending: false,
+            };
+            window.restyle(&cc.egui_ctx);
+            window.show_icon(&cc.egui_ctx);
+            Ok(Box::new(window))
         }),
     );
     if let Err(e) = result {
@@ -118,12 +160,8 @@ pub fn run() {
     }
 }
 
-fn apply_theme(ctx: &egui::Context, theme: Theme) {
-    ctx.set_theme(match theme {
-        Theme::System => egui::ThemePreference::System,
-        Theme::Light => egui::ThemePreference::Light,
-        Theme::Dark => egui::ThemePreference::Dark,
-    });
+fn icon_data(style: u8) -> egui::IconData {
+    egui::IconData { rgba: crate::icon::render_style(64, false, style as usize), width: 64, height: 64 }
 }
 
 impl eframe::App for Window {
@@ -154,16 +192,23 @@ impl eframe::App for Window {
             return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if let Some(config) = news.config {
-            if config.settings.theme != self.config.settings.theme {
-                apply_theme(ctx, config.settings.theme);
-            }
+            let (theme, icon, accent) = (self.config.settings.theme, self.config.settings.icon, self.config.settings.accent);
             self.config = config;
+            if self.config.settings.theme != theme || self.config.settings.accent != accent {
+                self.restyle(ctx);
+            }
+            if self.config.settings.icon != icon {
+                self.show_icon(ctx);
+            }
             if self.editing.is_some_and(|id| self.config.sound(id).is_none()) {
                 self.editing = None;
             }
         }
         if let Some(status) = news.status {
             self.status = status;
+        }
+        if self.icon_pending && system::set_window_icon(self.config.settings.icon as usize) {
+            self.icon_pending = false;
         }
         if self.status.focus != self.focus {
             self.focus = self.status.focus;
@@ -181,7 +226,26 @@ impl eframe::App for Window {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let look = look(ui.ctx());
+        let look = look(ui.ctx(), self.scheme());
+        let main = match self.prefs.layout {
+            Layout::Classic => self.classic(ui, &look),
+            Layout::Modern => self.modern(ui, &look),
+        };
+        self.file_drop(ui, main);
+        self.show_toasts(ui.ctx(), &look, main);
+    }
+
+    fn clear_color(&self, v: &egui::Visuals) -> [f32; 4] {
+        v.panel_fill.to_normalized_gamma_f32()
+    }
+}
+
+const TOAST: Duration = Duration::from_secs(8);
+
+impl Window {
+    /// The original layout. Returns where the sounds are.
+    fn classic(&mut self, ui: &mut Ui, look: &Look) -> Rect {
+        let look = *look;
         let fill = |color| Frame::new().fill(color);
         egui::Panel::bottom("strip")
             .exact_size(104.0)
@@ -199,7 +263,7 @@ impl eframe::App for Window {
                 .frame(fill(look.casing).inner_margin(Margin::same(18)))
                 .show(ui, |ui| self.editor(ui, &look));
         }
-        let main = egui::CentralPanel::default()
+        egui::CentralPanel::default()
             .frame(fill(look.casing).inner_margin(Margin { left: 20, right: 8, top: 16, bottom: 0 }))
             .show(ui, |ui| {
                 self.banners(ui, &look);
@@ -207,30 +271,58 @@ impl eframe::App for Window {
                     View::Board => self.pads(ui, &look),
                     View::Settings => self.settings(ui, &look),
                 }
-            });
-        self.file_drop(ui, main.response.rect);
-        self.show_toasts(ui.ctx(), &look, main.response.rect);
+            })
+            .response
+            .rect
     }
 
-    fn clear_color(&self, v: &egui::Visuals) -> [f32; 4] {
-        v.panel_fill.to_normalized_gamma_f32()
-    }
-}
-
-const TOAST: Duration = Duration::from_secs(8);
-
-impl Window {
     /// Where the window remembers its size for next time.
-    fn remember_size(&self, ctx: &egui::Context) {
+    fn remember_size(&mut self, ctx: &egui::Context) {
         let (rect, maximized) =
             ctx.input(|i| (i.viewport().inner_rect, i.viewport().maximized == Some(true)));
         // Maximized, keep the size it had before, so that restoring it still makes sense.
-        let size = match rect {
-            Some(r) if !maximized => r.size(),
-            _ => Geometry::load().map_or(Geometry::default().size(), |g| g.size()),
-        };
-        let g = Geometry { width: size.x, height: size.y, maximized };
-        let _ = std::fs::write(geometry_file(), serde_json::to_vec(&g).unwrap_or_default());
+        if let Some(r) = rect.filter(|_| !maximized) {
+            (self.prefs.width, self.prefs.height) = (r.width(), r.height());
+        }
+        self.prefs.maximized = maximized;
+        self.prefs.save();
+    }
+
+    fn switch_layout(&mut self, ctx: &egui::Context, layout: Layout) {
+        self.prefs.layout = layout;
+        self.prefs.save();
+        self.naming = None;
+        self.restyle(ctx);
+    }
+
+    /// Applies the chosen colours to egui's own widgets as well.
+    fn restyle(&self, ctx: &egui::Context) {
+        let theme = self.config.settings.theme;
+        ctx.set_theme(match theme {
+            Theme::System => egui::ThemePreference::System,
+            Theme::Light => egui::ThemePreference::Light,
+            Theme::Dark | Theme::Oled => egui::ThemePreference::Dark,
+        });
+        set_palette(ctx, self.scheme());
+        ctx.request_repaint();
+    }
+
+    fn scheme(&self) -> Scheme {
+        let s = &self.config.settings;
+        Scheme { layout: self.prefs.layout, oled: s.theme == Theme::Oled, accent: s.accent }
+    }
+
+    /// Shows the chosen icon style in the taskbar and at the top of the modern layout.
+    fn show_icon(&mut self, ctx: &egui::Context) {
+        let style = self.config.settings.icon;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon_data(style)))));
+        self.logo = None;
+        // The window was made with the style it showed last time, so only a change needs this.
+        self.icon_pending = self.prefs.icon != style;
+        if self.prefs.icon != style {
+            self.prefs.icon = style;
+            self.prefs.save();
+        }
     }
 
     fn change_settings(&mut self) {
@@ -350,9 +442,10 @@ impl Window {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             let p = ui.painter();
             if learning {
-                p.rect_filled(rect, RADIUS, led(0));
+                let (fill, ink) = if look.modern { (look.accent, look.on_accent) } else { (look.highlight, ON_LED) };
+                p.rect_filled(rect, RADIUS, fill);
                 let text = "Press a key, or Esc to cancel";
-                p.text(rect.center(), Align2::CENTER_CENTER, text, bold(13.5), ON_LED);
+                p.text(rect.center(), Align2::CENTER_CENTER, text, bold(13.5), ink);
             } else {
                 p.rect_filled(rect, RADIUS, if r.hovered() { look.well_hover } else { look.well });
                 match bind {
@@ -512,7 +605,7 @@ impl Window {
                                 let text = RichText::new(&notice.text).color(look.pad_text);
                                 ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                                 if notice.kind == NoticeKind::Deleted {
-                                    let undo = RichText::new("Undo").font(bold(14.0)).color(led(0));
+                                    let undo = RichText::new("Undo").font(bold(14.0)).color(look.highlight);
                                     let undo = egui::Label::new(undo).sense(Sense::click());
                                     if ui.add(undo).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                         close = Some((notice.id, true));

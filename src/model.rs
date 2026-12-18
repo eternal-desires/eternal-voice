@@ -91,6 +91,8 @@ pub enum Theme {
     System,
     Light,
     Dark,
+    /// Black, for OLED screens, with white text and highlights.
+    Oled,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,6 +124,10 @@ pub struct Settings {
     pub theme: Theme,
     /// Looks for updates and installs them without being asked.
     pub auto_update: bool,
+    /// Which of the icon's styles the window and the tray show.
+    pub icon: u8,
+    /// A colour from the window's list that replaces the theme's own highlight colour.
+    pub accent: Option<u8>,
 }
 
 impl Default for Settings {
@@ -146,6 +152,8 @@ impl Default for Settings {
             mute_mic: None,
             theme: Theme::System,
             auto_update: true,
+            icon: 0,
+            accent: None,
         }
     }
 }

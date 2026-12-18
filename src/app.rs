@@ -188,9 +188,10 @@ impl App {
     }
 
     /// Whether the mic is muted, and whether keybinds are on.
-    pub fn tray_state(&self) -> (bool, bool) {
+    /// Whether the microphone is muted, whether keybinds are on, and which icon style to show.
+    pub fn tray_state(&self) -> (bool, bool, u8) {
         let s = self.lock();
-        (s.config.settings.mic_muted, s.config.settings.binds_on)
+        (s.config.settings.mic_muted, s.config.settings.binds_on, s.config.settings.icon)
     }
 
     /// Watching the mouse costs something with every movement, so only do it when needed.

@@ -188,3 +188,66 @@ fn dialog_config(heading: PCWSTR, text: PCWSTR) -> TASKDIALOGCONFIG {
         ..Default::default()
     }
 }
+
+/// Gives this process's windows the icon in `style`, both the small one in the title bar and the
+/// large one in the taskbar. egui only changes the small one once the window exists. Returns
+/// whether a window was found.
+pub fn set_window_icon(style: usize) -> bool {
+    use std::sync::Mutex;
+    use windows::Win32::Foundation::{FALSE, TRUE};
+    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconIndirect, DestroyIcon, EnumWindows, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, ICONINFO,
+        IsWindowVisible, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+    // The icons this function made before, to be let go once they're replaced.
+    static MADE: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    struct Job {
+        big: HICON,
+        small: HICON,
+        found: bool,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows::core::BOOL {
+        let job = unsafe { &mut *(lp.0 as *mut Job) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            for (which, icon) in [(ICON_BIG, job.big), (ICON_SMALL, job.small)] {
+                unsafe { SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize))) };
+            }
+            job.found = true;
+        }
+        if job.found { FALSE } else { TRUE }
+    }
+    let make = |size: i32| unsafe {
+        let mut pixels = crate::icon::render_style(size as usize, false, style);
+        for p in pixels.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        let color = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr() as *const _));
+        let mask = CreateBitmap(size, size, 1, 1, None);
+        let info = ICONINFO { fIcon: true.into(), hbmMask: mask, hbmColor: color, ..Default::default() };
+        let icon = CreateIconIndirect(&info).unwrap_or_default();
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        icon
+    };
+    unsafe {
+        let big = make(GetSystemMetrics(SM_CXICON).max(32));
+        let small = make(GetSystemMetrics(SM_CXSMICON).max(16));
+        let mut job = Job { big, small, found: false };
+        let _ = EnumWindows(Some(each), LPARAM(&mut job as *mut Job as isize));
+        let mut made = MADE.lock().unwrap();
+        if job.found {
+            for old in made.drain(..) {
+                let _ = DestroyIcon(HICON(old as *mut _));
+            }
+            made.extend([big.0 as isize, small.0 as isize]);
+        } else {
+            let _ = DestroyIcon(big);
+            let _ = DestroyIcon(small);
+        }
+        job.found
+    }
+}
