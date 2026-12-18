@@ -1,6 +1,6 @@
 [package]
 name = "eternal-voice"
-version = "1.4.0"
+version = "1.4.1"
 edition = "2024"
 repository = "https://github.com/eternal-desires/eternal-voice"
 description = "A small, fast soundboard that plays into your microphone."

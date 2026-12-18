@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 1.4.1
 
 - In the modern layout, a board's new name is kept when you click a colour, Settings or a sound right after typing it.
 - The board tabs scroll with the mouse wheel and follow the board you pick, and the menu of all boards scrolls when they
