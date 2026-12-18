@@ -26,6 +26,7 @@ impl Window {
                 });
             });
             let name = egui::TextEdit::singleline(&mut sound.name)
+                .id_salt(("sound name", sound.id))
                 .hint_text("Name")
                 .font(bold(18.0))
                 .desired_width(f32::INFINITY)

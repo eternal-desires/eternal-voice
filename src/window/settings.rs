@@ -245,6 +245,14 @@ impl Window {
     /// Every style of the icon, to pick one like in Discord's settings.
     fn icon_picker(&mut self, ui: &mut Ui, look: &Look) {
         if self.icon_styles.is_empty() {
+            // Drawing every style takes a few milliseconds, so it waits until the picker is on screen.
+            let width = ui.available_width();
+            let rows = crate::icon::STYLES.len().div_ceil((((width + 6.0) / 62.0) as usize).max(1));
+            let size = Vec2::new(width, rows as f32 * 62.0 - 6.0);
+            if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+                ui.allocate_space(size);
+                return;
+            }
             self.icon_styles = (0..crate::icon::STYLES.len())
                 .map(|i| {
                     let pixels = crate::icon::render_style(96, false, i);
@@ -282,7 +290,7 @@ impl Window {
         if let Some(style) = picked {
             // Settings are sent once the page is done; the window shows it right away.
             self.config.settings.icon = style;
-            self.show_icon(ui.ctx());
+            self.show_icon();
         }
     }
 

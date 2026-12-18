@@ -189,16 +189,16 @@ fn dialog_config(heading: PCWSTR, text: PCWSTR) -> TASKDIALOGCONFIG {
     }
 }
 
-/// Gives this process's windows the icon in `style`, both the small one in the title bar and the
-/// large one in the taskbar. egui only changes the small one once the window exists. Returns
-/// whether a window was found.
+/// Gives this process's main window the icon in `style`, both the small one in the title bar and
+/// the large one in the taskbar. egui only changes the small one once the window exists. Returns
+/// whether the window was found.
 pub fn set_window_icon(style: usize) -> bool {
     use std::sync::Mutex;
     use windows::Win32::Foundation::{FALSE, TRUE};
     use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, EnumWindows, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, ICONINFO,
-        IsWindowVisible, SM_CXICON, SM_CXSMICON, WM_SETICON,
+        CreateIconIndirect, DestroyIcon, EnumWindows, GW_OWNER, GetSystemMetrics, GetWindow, HICON, ICON_BIG,
+        ICON_SMALL, ICONINFO, IsWindowVisible, SM_CXICON, SM_CXSMICON, WM_SETICON,
     };
     // The icons this function made before, to be let go once they're replaced.
     static MADE: Mutex<Vec<isize>> = Mutex::new(Vec::new());
@@ -212,7 +212,9 @@ pub fn set_window_icon(style: usize) -> bool {
         let job = unsafe { &mut *(lp.0 as *mut Job) };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        // A dialog, such as the file picker, belongs to the main window, which belongs to no one.
+        let main = unsafe { GetWindow(hwnd, GW_OWNER) }.unwrap_or_default().is_invalid();
+        if pid == std::process::id() && main && unsafe { IsWindowVisible(hwnd) }.as_bool() {
             for (which, icon) in [(ICON_BIG, job.big), (ICON_SMALL, job.small)] {
                 unsafe { SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize))) };
             }

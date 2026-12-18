@@ -19,18 +19,22 @@ struct Place {
 
 impl Window {
     pub(super) fn tiles(&mut self, ui: &mut Ui, look: &Look) {
+        self.let_go(ui);
         let query = self.search.trim().to_lowercase();
-        // Searching looks through every board.
-        let found: Vec<(Place, Sound)> = self
+        let q = query.as_str();
+        // Searching looks through every board. Only the sounds on screen are copied out, below.
+        let found: Vec<Place> = self
             .config
             .boards
             .iter()
-            .filter(|b| !query.is_empty() || b.id == self.config.active)
+            .filter(|b| !q.is_empty() || b.id == self.config.active)
             .flat_map(|b| {
-                b.sounds.iter().enumerate().map(move |(index, s)| (Place { board: b.id, index, color: b.color }, s))
+                b.sounds
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, s)| q.is_empty() || s.name.to_lowercase().contains(q))
+                    .map(move |(index, _)| Place { board: b.id, index, color: b.color })
             })
-            .filter(|(_, s)| query.is_empty() || s.name.to_lowercase().contains(&query))
-            .map(|(place, s)| (place, s.clone()))
             .collect();
 
         if found.is_empty() {
@@ -57,15 +61,18 @@ impl Window {
             let rows = found.len().div_ceil(columns);
             let size = vec2(width, rows as f32 * (height + gap) + 4.0);
             let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-            for (n, (place, sound)) in found.iter().enumerate() {
+            for (n, &place) in found.iter().enumerate() {
                 let (col, row) = (n % columns, n / columns);
                 let offset = vec2(col as f32 * (each + gap), row as f32 * (height + gap) + 2.0);
                 let rect = Rect::from_min_size(area.min + offset, vec2(each, height));
-                if ui.is_rect_visible(rect) {
-                    match tiles {
-                        Tiles::List => self.row(ui, look, rect, sound, *place, can_move, gap),
-                        _ => self.tile(ui, look, rect, sound, *place, can_move, gap, tiles == Tiles::Small),
-                    }
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let at = self.config.board(place.board).and_then(|b| b.sounds.get(place.index));
+                let Some(sound) = at.cloned() else { continue };
+                match tiles {
+                    Tiles::List => self.row(ui, look, rect, &sound, place, can_move, gap),
+                    _ => self.tile(ui, look, rect, &sound, place, can_move, gap, tiles == Tiles::Small),
                 }
             }
         });
@@ -88,7 +95,7 @@ impl Window {
         let progress = self.progress(sound.id);
         let lit = ui.ctx().animate_bool_with_time(id.with("lit"), progress.is_some(), 0.08);
         let hover = ui.rect_contains_pointer(hit);
-        let down = r.is_pointer_button_down_on();
+        let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
 
         let mut square = Rect::from_center_size(pos2(cell.center().x, cell.min.y + 4.0 + side / 2.0), Vec2::splat(side));
         if down {
@@ -108,7 +115,7 @@ impl Window {
         p.galley(pos2(cell.center().x, name_top), name, look.ink);
         self.bind_line(ui, look, line, sound, if small { 10.0 } else { 11.0 }, Align2::CENTER_CENTER);
 
-        self.respond(ui, &r, sound, down);
+        self.respond(&r, sound, down);
         if can_move {
             if r.drag_started() && sound.mode != Mode::Hold {
                 r.dnd_set_drag_payload(Dragged::Sound(sound.id));
@@ -129,7 +136,7 @@ impl Window {
         let lit = ui.ctx().animate_bool_with_time(id.with("lit"), progress.is_some(), 0.08);
         let led = led(place.color);
         let hover = ui.rect_contains_pointer(rect);
-        let down = r.is_pointer_button_down_on();
+        let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
 
         let p = ui.painter();
         let idle = if hover { mix(look.raised, look.ink, 0.05) } else { look.raised };
@@ -165,7 +172,7 @@ impl Window {
         let line = Rect::from_min_max(pos2(rect.max.x - BIND, rect.min.y), pos2(rect.max.x - 12.0, rect.max.y));
         self.bind_line(ui, look, line, sound, 11.0, Align2::RIGHT_CENTER);
 
-        self.respond(ui, &r, sound, down);
+        self.respond(&r, sound, down);
         if can_move {
             if r.drag_started() && sound.mode != Mode::Hold {
                 r.dnd_set_drag_payload(Dragged::Sound(sound.id));
@@ -175,8 +182,9 @@ impl Window {
         r.on_hover_cursor(CursorIcon::PointingHand);
     }
 
-    /// Plays a sound when it's clicked, and opens its settings on the right.
-    fn respond(&mut self, ui: &Ui, r: &egui::Response, sound: &Sound, down: bool) {
+    /// Plays a sound when it's clicked, and opens its settings on the right. A hold-to-play sound
+    /// stops in `let_go`.
+    fn respond(&mut self, r: &egui::Response, sound: &Sound, down: bool) {
         if r.secondary_clicked() {
             self.editing = Some(sound.id);
         }
@@ -185,9 +193,6 @@ impl Window {
                 self.held = Some(sound.id);
                 self.editing = Some(sound.id);
                 self.link.send(Command::Press(sound.id));
-            } else if self.held == Some(sound.id) && !ui.input(|i| i.pointer.primary_down()) {
-                self.held = None;
-                self.link.send(Command::Release(sound.id));
             }
         } else if r.clicked() {
             self.editing = Some(sound.id);
@@ -199,35 +204,46 @@ impl Window {
     fn bind_line(&mut self, ui: &mut Ui, look: &Look, rect: Rect, sound: &Sound, size: f32, align: Align2) {
         let target = BindTarget::Sound(sound.id);
         let learning = self.status.learning == Some(target);
-        let parts = sound.bind.map(|b| b.parts());
-        let text = |ui: &Ui, text: &str, color| ui.painter().layout_no_wrap(text.to_owned(), regular(size + 1.5), color);
-        let width = match (&parts, learning) {
-            (_, true) => text(ui, "Press a key…", look.accent).size().x,
-            (Some(parts), false) => keycaps_width(ui, parts, size),
-            (None, false) => text(ui, "Add keybind", look.ink_soft).size().x,
-        };
-        let spot = align.align_size_within_rect(vec2(width, rect.height()), rect).expand2(vec2(4.0, 0.0));
-        let r = ui.interact(spot, ui.scope_id().with(("bind", sound.id)), Sense::click());
-        let label = match sound.bind {
-            Some(b) => format!("Keybind for {}: {b}", sound.name),
-            None => format!("Add a keybind to {}", sound.name),
-        };
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        let at = pos2(spot.min.x + 4.0, spot.center().y);
-        match (&parts, learning) {
-            (_, true) => {
-                let g = text(ui, "Press a key…", look.accent);
-                ui.painter().galley(at - vec2(0.0, g.size().y / 2.0), g, look.accent);
+        let room = rect.width() - 8.0;
+        let parts = sound.bind.filter(|_| !learning).map(|b| b.parts());
+        // Keys that don't fit as keycaps, such as Ctrl+Shift+Alt+F12 under a small tile, become text.
+        let fits = parts.as_ref().map(|p| keycaps_width(ui, p, size)).filter(|w| *w <= room);
+        let text = match (&parts, fits) {
+            (_, Some(_)) => None,
+            (Some(parts), None) => Some(fitted(ui, &parts.join("+"), regular(size + 1.5), look.ink, room, 1)),
+            (None, _) => {
+                let words = if learning { "Press a key…" } else { "Add keybind" };
+                Some(ui.painter().layout_no_wrap(words.to_owned(), regular(size + 1.5), look.ink))
             }
-            (Some(parts), false) => {
+        };
+        let width = fits.or(text.as_ref().map(|g| g.size().x)).unwrap_or_default();
+        let spot = align.align_size_within_rect(vec2(width, rect.height()), rect).expand2(vec2(4.0, 0.0)).intersect(rect);
+        let r = ui.interact(spot, ui.scope_id().with(("bind", sound.id)), Sense::click());
+        r.widget_info(|| {
+            let label = match sound.bind {
+                Some(b) => format!("Keybind for {}: {b}", sound.name),
+                None => format!("Add a keybind to {}", sound.name),
+            };
+            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+        });
+        if r.is_pointer_button_down_on() {
+            self.learn_touched = true;
+        }
+        let at = pos2(spot.min.x + 4.0, spot.center().y);
+        let ink = if learning {
+            look.accent
+        } else if parts.is_some() || r.hovered() {
+            look.ink
+        } else {
+            look.ink_soft
+        };
+        match (text, &parts) {
+            (Some(g), _) => ui.painter().galley_with_override_text_color(at - vec2(0.0, g.size().y / 2.0), g, ink),
+            (None, Some(parts)) => {
                 let face = if r.hovered() { look.well_hover } else { look.well };
                 keycaps(ui, at - vec2(0.0, 1.0), parts, size, face, look.ink);
             }
-            (None, false) => {
-                let ink = if r.hovered() { look.ink } else { look.ink_soft };
-                let g = text(ui, "Add keybind", ink);
-                ui.painter().galley(at - vec2(0.0, g.size().y / 2.0), g, ink);
-            }
+            (None, None) => {}
         }
         if r.has_focus() {
             ui.painter().rect_stroke(spot, 4.0, Stroke::new(2.0, look.ink_soft), StrokeKind::Outside);

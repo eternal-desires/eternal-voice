@@ -19,6 +19,11 @@ const NARROW_BELOW: f32 = 1000.0;
 impl Window {
     /// Returns where the sounds are.
     pub(super) fn modern(&mut self, ui: &mut Ui, look: &Look) -> Rect {
+        // A name being typed is kept when Settings, a sound or another board takes the panel's place.
+        let panel = self.view == View::Board && self.editing.is_none();
+        if self.naming.as_ref().is_some_and(|(id, _)| !panel || *id != self.config.active) {
+            self.finish_naming();
+        }
         let fill = |color| Frame::new().fill(color);
         let width = ui.max_rect().width();
         let narrow = self.prefs.narrow || width < NARROW_BELOW;
@@ -56,6 +61,27 @@ impl Window {
             })
             .response
             .rect
+    }
+
+    /// A click anywhere but a keybind button stops waiting for a key, so that a stray click on
+    /// "Add keybind" can't take the next key typed.
+    pub(super) fn stop_learning_elsewhere(&mut self, ui: &Ui) {
+        if self.status.learning.is_some() && !self.learn_touched && ui.input(|i| i.pointer.any_pressed()) {
+            self.status.learning = None;
+            self.link.send(Command::CancelLearn);
+        }
+    }
+
+    /// Keeps the board name that was being typed when its field went away.
+    fn finish_naming(&mut self) {
+        let Some((id, typed)) = self.naming.take() else { return };
+        let name = typed.trim().to_string();
+        let Some(b) = self.config.board_mut(id) else { return };
+        if !name.is_empty() && name != b.name {
+            b.name = name.clone();
+            let color = b.color;
+            self.link.send(Command::EditBoard { id, name, color });
+        }
     }
 
     fn select_board(&mut self, id: u64) {
@@ -148,7 +174,8 @@ impl Window {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.set_height(32.0);
-            let compact = ui.available_width() < 480.0;
+            // Measured: the switches and view buttons take 373 points, Stop sounds 123.
+            let compact = ui.available_width() < 520.0;
             let any = !self.status.playing.is_empty();
             let stop = button(Some(icon::STOP), "Stop sounds", Kind::Plain).compact(compact).enabled(any);
             if stop.show(ui, look).clicked() {
@@ -173,14 +200,15 @@ impl Window {
                 let mut muted = self.config.settings.monitor_volume <= 0.0;
                 let tip = "Sounds still play for others, but not in your headphones.";
                 if pill_switch(ui, look, &mut muted, "Mute for me", tip) {
-                    let s = &mut self.config.settings;
+                    let (s, prefs) = (&mut self.config.settings, &mut self.prefs);
                     if muted {
-                        self.unmuted = Some(s.monitor_volume);
+                        prefs.unmuted = Some(s.monitor_volume);
                         s.monitor_volume = 0.0;
                     } else {
-                        let back = self.unmuted.take().filter(|v| *v > 0.0);
+                        let back = prefs.unmuted.take().filter(|v| *v > 0.0);
                         s.monitor_volume = back.unwrap_or(Settings::default().monitor_volume);
                     }
+                    self.prefs.save();
                     self.change_settings();
                 }
                 let tip = "Turns every keybind on or off.";
@@ -249,8 +277,13 @@ impl Window {
         ui.painter().vline(tools.min.x, strip.min.y + 13.0..=strip.max.y - 13.0, line);
 
         let searching = !self.search.trim().is_empty();
+        let active = self.config.active;
+        // A board picked from the menu, by keybind or just made may be past the edge of the strip.
+        let reveal = !searching && self.tabs_shown != Some(active);
         let mut send = None;
         ui.scope_builder(UiBuilder::new().max_rect(shelf), |ui| {
+            // There's no scroll bar, so the mouse wheel scrolls the tabs sideways.
+            ui.style_mut().always_scroll_the_only_direction = true;
             egui::ScrollArea::horizontal()
                 .id_salt("tabs")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -258,14 +291,17 @@ impl Window {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (i, board) in self.config.boards.iter().enumerate() {
-                            let selected = board.id == self.config.active && !searching;
-                            if let Some(command) = tab(ui, look, board, i, selected) {
+                            let selected = board.id == active && !searching;
+                            if let Some(command) = tab(ui, look, board, i, selected, selected && reveal) {
                                 send = Some(command);
                             }
                         }
                     });
                 });
         });
+        if reveal {
+            self.tabs_shown = Some(active);
+        }
         match send {
             Some(Command::SelectBoard(id)) => self.select_board(id),
             Some(command) => self.link.send(command),
@@ -300,31 +336,34 @@ impl Window {
         egui::Popup::menu(button).width(250.0).show(|ui| {
             ui.set_width(250.0);
             ui.spacing_mut().item_spacing.y = 2.0;
-            for b in &self.config.boards {
-                let (rect, r) = ui.allocate_exact_size(vec2(250.0, 34.0), Sense::click());
-                let on = b.id == self.config.active;
-                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &b.name));
-                let p = ui.painter();
-                if r.hovered() || on {
-                    p.rect_filled(rect, RADIUS, if r.hovered() { look.well_hover } else { look.well });
+            let room = (ui.ctx().content_rect().max.y - button.rect.max.y - 40.0).max(120.0);
+            egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                for b in &self.config.boards {
+                    let (rect, r) = ui.allocate_exact_size(vec2(250.0, 34.0), Sense::click());
+                    let on = b.id == self.config.active;
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, &b.name));
+                    let p = ui.painter();
+                    if r.hovered() || on {
+                        p.rect_filled(rect, RADIUS, if r.hovered() { look.well_hover } else { look.well });
+                    }
+                    let chip = Rect::from_center_size(pos2(rect.min.x + 17.0, rect.center().y), Vec2::splat(16.0));
+                    p.rect_filled(chip, 4.0, led(b.color));
+                    let count = p.text(
+                        pos2(rect.max.x - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        b.sounds.len().to_string(),
+                        regular(12.5),
+                        look.ink_soft,
+                    );
+                    let font = if on { bold(14.0) } else { regular(14.0) };
+                    let name = fitted(ui, &b.name, font, look.ink, count.min.x - rect.min.x - 44.0, 1);
+                    p.galley(pos2(rect.min.x + 34.0, rect.center().y - name.size().y / 2.0), name, look.ink);
+                    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        chosen = Some(b.id);
+                        ui.close();
+                    }
                 }
-                let chip = Rect::from_center_size(pos2(rect.min.x + 17.0, rect.center().y), Vec2::splat(16.0));
-                p.rect_filled(chip, 4.0, led(b.color));
-                let count = p.text(
-                    pos2(rect.max.x - 10.0, rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    b.sounds.len().to_string(),
-                    regular(12.5),
-                    look.ink_soft,
-                );
-                let font = if on { bold(14.0) } else { regular(14.0) };
-                let name = fitted(ui, &b.name, font, look.ink, count.min.x - rect.min.x - 44.0, 1);
-                p.galley(pos2(rect.min.x + 34.0, rect.center().y - name.size().y / 2.0), name, look.ink);
-                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    chosen = Some(b.id);
-                    ui.close();
-                }
-            }
+            });
         });
         if let Some(id) = chosen {
             self.select_board(id);
@@ -333,16 +372,18 @@ impl Window {
 
     /// The right-hand panel while no sound is picked: the selected board's name, colour and keybind.
     fn board_panel(&mut self, ui: &mut Ui, look: &Look) {
-        let board = self.active_board().clone();
+        let b = self.active_board();
+        let (id, color, bind, count, saved) = (b.id, b.color, b.bind, b.sounds.len(), b.name.clone());
         ui.horizontal(|ui| {
             ui.set_height(32.0);
             ui.label(caps("Board", 11.5, look.ink_soft));
         });
         let mut name = match &self.naming {
-            Some((id, typed)) if *id == board.id => typed.clone(),
-            _ => board.name.clone(),
+            Some((naming, typed)) if *naming == id => typed.clone(),
+            _ => saved.clone(),
         };
         let field = egui::TextEdit::singleline(&mut name)
+            .id_salt(("board name", id))
             .hint_text("Name")
             .font(bold(18.0))
             .char_limit(40)
@@ -350,30 +391,29 @@ impl Window {
             .margin(Margin::symmetric(10, 8));
         let r = ui.add(field);
         if r.changed() {
-            self.naming = Some((board.id, name.clone()));
+            self.naming = Some((id, name.clone()));
         }
         if r.lost_focus() {
             let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let name = name.trim().to_string();
-            if !cancelled && !name.is_empty() && name != board.name {
-                if let Some(b) = self.config.board_mut(board.id) {
+            if !cancelled && !name.is_empty() && name != saved {
+                if let Some(b) = self.config.board_mut(id) {
                     b.name = name.clone();
                 }
-                self.link.send(Command::EditBoard { id: board.id, name, color: board.color });
+                self.link.send(Command::EditBoard { id, name, color });
             }
             self.naming = None;
         }
-        let n = board.sounds.len();
-        caption(ui, look, &format!("{n} sound{}", if n == 1 { "" } else { "s" }));
+        caption(ui, look, &format!("{count} sound{}", if count == 1 { "" } else { "s" }));
         ui.add_space(4.0);
 
         let room = ui.available_height() - 46.0;
         egui::ScrollArea::vertical().max_height(room).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width() - 4.0);
             section(ui, look, "Color");
-            self.colors(ui, look, &board);
+            self.colors(ui, look, id, color);
             section(ui, look, "Keybind to switch to this board");
-            self.bind_button(ui, look, BindTarget::Board(board.id), board.bind);
+            self.bind_button(ui, look, BindTarget::Board(id), bind);
             ui.add_space(20.0);
             Frame::new()
                 .fill(mix(look.raised, look.ink, 0.04))
@@ -395,7 +435,7 @@ impl Window {
         let last = self.config.boards.len() < 2;
         let delete = button(Some(icon::DELETE), "Delete board", Kind::Danger).width(width).enabled(!last);
         if delete.show(ui, look).clicked() {
-            self.link.send(Command::DeleteBoard(board.id));
+            self.link.send(Command::DeleteBoard(id));
         }
     }
 
@@ -513,7 +553,7 @@ impl Window {
             .show(|ui| {
                 ui.set_width(300.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let info = self.status.info.clone();
+                let info = &self.status.info;
                 let s = &mut self.config.settings;
                 heading(ui, look, icon::MIC, "Microphone");
                 slider_label(ui, look, "Microphone volume", &percent(s.mic_volume));
@@ -576,12 +616,15 @@ fn nav_item(ui: &mut Ui, look: &Look, glyph: &str, label: &str, selected: bool, 
 }
 
 /// One board in the row of tabs. Returns what to tell the background app, if anything.
-fn tab(ui: &mut Ui, look: &Look, board: &Board, index: usize, selected: bool) -> Option<Command> {
+fn tab(ui: &mut Ui, look: &Look, board: &Board, index: usize, selected: bool, reveal: bool) -> Option<Command> {
     let font = if selected { bold(14.0) } else { regular(14.0) };
     let name = fitted(ui, &board.name, font, look.ink, 160.0, 1);
     let width = 12.0 + 22.0 + 9.0 + name.size().x + 14.0;
     let (rect, r) = ui.allocate_exact_size(vec2(width, 50.0), Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &board.name));
+    if reveal {
+        r.scroll_to_me(Some(Align::Center));
+    }
     let pill = rect.shrink2(vec2(0.0, 7.0));
     let p = ui.painter();
     if selected {
@@ -614,12 +657,16 @@ fn tab(ui: &mut Ui, look: &Look, board: &Board, index: usize, selected: bool) ->
             Dragged::Board(id) => Command::MoveBoard { id, to: index },
         });
     }
-    let n = board.sounds.len();
-    let mut tip = format!("{n} sound{}", if n == 1 { "" } else { "s" });
-    if let Some(bind) = board.bind {
-        tip += &format!(". Keybind: {bind}");
-    }
-    if r.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    // The tip names the keybind, which asks Windows for the key's name, so it's made only when shown.
+    let r = r.on_hover_ui(|ui| {
+        let n = board.sounds.len();
+        let mut tip = format!("{n} sound{}", if n == 1 { "" } else { "s" });
+        if let Some(bind) = board.bind {
+            tip += &format!(". Keybind: {bind}");
+        }
+        ui.label(tip);
+    });
+    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         send = Some(Command::SelectBoard(board.id));
     }
     send

@@ -15,6 +15,7 @@ const HEIGHT: f32 = 112.0;
 
 impl Window {
     pub(super) fn pads(&mut self, ui: &mut Ui, look: &Look) {
+        self.let_go(ui);
         self.header(ui, look);
         ui.add_space(6.0);
 
@@ -132,7 +133,7 @@ impl Window {
             .show(|ui| {
                 ui.set_width(268.0);
                 ui.label(RichText::new("Color").font(bold(13.5)));
-                self.colors(ui, look, board);
+                self.colors(ui, look, board.id, board.color);
                 ui.add_space(6.0);
                 ui.label(RichText::new("Keybind to switch to this board").font(bold(13.5)));
                 self.bind_button(ui, look, BindTarget::Board(board.id), board.bind);
@@ -148,26 +149,26 @@ impl Window {
     }
 
     /// The pad colours to choose from for a board.
-    pub(super) fn colors(&mut self, ui: &mut Ui, look: &Look, board: &Board) {
+    pub(super) fn colors(&mut self, ui: &mut Ui, look: &Look, board: u64, color: u8) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             // Narrow panels get smaller swatches, so that all of them fit on one row.
             let size = ((ui.available_width() - 4.0 * (LEDS.len() - 1) as f32) / LEDS.len() as f32).clamp(22.0, 30.0);
-            for (i, (name, color)) in LEDS.iter().enumerate() {
+            for (i, (name, swatch)) in LEDS.iter().enumerate() {
                 let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-                ui.painter().rect_filled(rect.shrink(3.0), 5.0, *color);
-                let chosen = board.color as usize % LEDS.len() == i;
+                ui.painter().rect_filled(rect.shrink(3.0), 5.0, *swatch);
+                let chosen = color as usize % LEDS.len() == i;
                 if chosen || r.hovered() {
                     let ink = if chosen { look.ink } else { look.ink_soft };
                     ui.painter().rect_stroke(rect, 7.0, Stroke::new(2.0, ink), StrokeKind::Inside);
                 }
                 r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, *name));
                 if r.on_hover_text(*name).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    if let Some(b) = self.config.board_mut(board.id) {
-                        b.color = i as u8;
-                    }
-                    let (id, name) = (board.id, board.name.clone());
-                    self.link.send(Command::EditBoard { id, name, color: i as u8 });
+                    // The name as it is now: a rename may have been sent earlier in this frame.
+                    let Some(b) = self.config.board_mut(board) else { continue };
+                    b.color = i as u8;
+                    let name = b.name.clone();
+                    self.link.send(Command::EditBoard { id: board, name, color: i as u8 });
                 }
             }
         });
@@ -216,7 +217,7 @@ impl Window {
         let p = ui.painter();
 
         // The rubber stands a little proud of the casing, and sinks when pressed.
-        let down = r.is_pointer_button_down_on();
+        let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
         let rect = if down { rect.translate(vec2(0.0, 1.0)) } else { rect };
         if !down {
             p.rect_filled(rect.translate(vec2(0.0, 2.0)), 9.0, mix(face, Color32::BLACK, 0.45));
@@ -289,9 +290,6 @@ impl Window {
             if down && self.held.is_none() {
                 self.held = Some(sound.id);
                 self.link.send(Command::Press(sound.id));
-            } else if self.held == Some(sound.id) && !ui.input(|i| i.pointer.primary_down()) {
-                self.held = None;
-                self.link.send(Command::Release(sound.id));
             }
         } else if r.clicked() {
             self.link.send(Command::Press(sound.id));
@@ -324,6 +322,17 @@ impl Window {
     }
 
     /// Moves a sound in front of the one at `to` on a board.
+    /// Stops a hold-to-play sound once the mouse button is up, even if its pad has scrolled away
+    /// or another board is showing by then.
+    pub(super) fn let_go(&mut self, ui: &Ui) {
+        if let Some(id) = self.held
+            && !ui.input(|i| i.pointer.primary_down())
+        {
+            self.held = None;
+            self.link.send(Command::Release(id));
+        }
+    }
+
     pub(super) fn move_sound(&mut self, id: u64, board: u64, mut to: usize) {
         // Taking it out first shifts everything behind it.
         let from = self.config.board(board).and_then(|b| b.sounds.iter().position(|s| s.id == id));
