@@ -83,7 +83,7 @@ Measured on the PC it was written on:
 | Delay of your voice, through VB-CABLE | 113 to 135 ms |
 | Background memory (private) | about 4 MB |
 | Background CPU while carrying the mic | 0.2 to 0.3% of one core |
-| The same with noise reduction and the noise gate | about 3% of one core, and your voice 30 ms later |
+| The same with noise reduction and the noise gate | about 3% of one core and 5 MB more, and your voice 30 ms later |
 | Window memory, while open | about 100 MB |
 
 - VB-CABLE's part of the delay is its own buffer of 7168 samples. `VBCABLE_ControlPanel.exe` in

@@ -387,7 +387,8 @@ fn raise(level: &AtomicF32, samples: &[f32]) {
 
 /// Noise reduction and gate for the microphone, run on the mic thread before the ring.
 struct Cleanup {
-    ns: denoise::NoiseSuppressor,
+    /// Made the first time it's switched on: its model takes 4.6 MB.
+    ns: Option<Box<denoise::NoiseSuppressor>>,
     gate: denoise::NoiseGate,
     gate_db: f32,
     was_on: (bool, bool),
@@ -399,7 +400,7 @@ struct Cleanup {
 impl Cleanup {
     fn new() -> Self {
         Self {
-            ns: denoise::NoiseSuppressor::new(),
+            ns: None,
             gate: denoise::NoiseGate::new(denoise::SAMPLE_RATE),
             gate_db: f32::NAN,
             was_on: (false, false),
@@ -408,17 +409,22 @@ impl Cleanup {
     }
 
     fn reset(&mut self) {
-        self.ns.reset();
+        if let Some(ns) = &mut self.ns {
+            ns.reset();
+        }
         self.gate.reset();
     }
 
     /// Passes the samples on to `f`, with the noise taken out and gated below `gate` dB if asked.
-    /// Allocates nothing.
+    /// Allocates nothing, except the first time noise reduction is switched on.
     fn run(&mut self, denoise: bool, gate: Option<f32>, samples: &[f32], mut f: impl FnMut(&[f32])) {
         let on = (denoise, gate.is_some());
         // Start each from silence when switched on, rather than playing out what was left in it.
         if on.0 && !self.was_on.0 {
-            self.ns.reset();
+            match &mut self.ns {
+                Some(ns) => ns.reset(),
+                None => self.ns = Some(Box::new(denoise::NoiseSuppressor::new())),
+            }
         }
         if on.1 && !self.was_on.1 {
             self.gate.reset();
@@ -436,8 +442,10 @@ impl Cleanup {
         for chunk in samples.chunks(self.buf.len()) {
             let b = &mut self.buf[..chunk.len()];
             b.copy_from_slice(chunk);
-            if on.0 {
-                self.ns.process(b);
+            if on.0
+                && let Some(ns) = &mut self.ns
+            {
+                ns.process(b);
             }
             if on.1 {
                 self.gate.process(b);
@@ -450,7 +458,6 @@ impl Cleanup {
 fn record(shared: &Shared) {
     devices::init_com();
     boost();
-    denoise::NoiseSuppressor::preload();
     let mut cleanup = Box::new(Cleanup::new());
     let mut stream: Option<Capture> = None;
     let mut target: Option<String> = None;
