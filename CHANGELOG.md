@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+- In the modern layout, a board's new name is kept when you click a colour, Settings or a sound right after typing it.
+- The board tabs scroll with the mouse wheel and follow the board you pick, and the menu of all boards scrolls when they
+  don't fit.
+- After "Add keybind", a click anywhere else stops waiting for a key, so a stray click no longer binds the next key you
+  type.
+- A hold-to-play sound starts only with the left mouse button and always stops when you let go, in both layouts.
+- Long keybinds fit under small tiles, and "Stop sounds" no longer runs under the switches in a narrower window.
+- "Mute for me" remembers the volume to go back to after a restart.
+- The chosen taskbar icon is no longer swapped back to the old one when the window opens.
+
 ## 1.4.0
 
 - A new layout, and the one a new window starts with: sections on the left, boards as tabs above the sounds, and the

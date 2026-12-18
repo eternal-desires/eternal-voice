@@ -46,8 +46,10 @@ pub struct Window {
     held: Option<u64>,
     focus: u64,
     prefs: Prefs,
-    /// What "Sounds for you" was before "Mute for me" turned it down.
-    unmuted: Option<f32>,
+    /// The board whose tab was last scrolled into view.
+    tabs_shown: Option<u64>,
+    /// A click this frame landed on something that sets a keybind.
+    learn_touched: bool,
     logo: Option<egui::TextureHandle>,
     /// Every icon style, for choosing one in the settings.
     icon_styles: Vec<egui::TextureHandle>,
@@ -84,6 +86,8 @@ struct Prefs {
     narrow: bool,
     /// The icon style last shown, so the taskbar has the right one before the settings arrive.
     icon: u8,
+    /// What "Sounds for you" was before "Mute for me" turned it down.
+    unmuted: Option<f32>,
 }
 
 impl Default for Prefs {
@@ -96,6 +100,7 @@ impl Default for Prefs {
             tiles: Tiles::default(),
             narrow: false,
             icon: 0,
+            unmuted: None,
         }
     }
 }
@@ -145,13 +150,14 @@ pub fn run() {
                 toasts: vec![],
                 held: None,
                 prefs: g,
-                unmuted: None,
+                tabs_shown: None,
+                learn_touched: false,
                 logo: None,
                 icon_styles: vec![],
                 icon_pending: false,
             };
             window.restyle(&cc.egui_ctx);
-            window.show_icon(&cc.egui_ctx);
+            window.show_icon();
             Ok(Box::new(window))
         }),
     );
@@ -198,7 +204,7 @@ impl eframe::App for Window {
                 self.restyle(ctx);
             }
             if self.config.settings.icon != icon {
-                self.show_icon(ctx);
+                self.show_icon();
             }
             if self.editing.is_some_and(|id| self.config.sound(id).is_none()) {
                 self.editing = None;
@@ -207,7 +213,8 @@ impl eframe::App for Window {
         if let Some(status) = news.status {
             self.status = status;
         }
-        if self.icon_pending && system::set_window_icon(self.config.settings.icon as usize) {
+        // eframe gives the window its first icon once it's active, so ours has to come after that.
+        if self.icon_pending && focused && system::set_window_icon(self.config.settings.icon as usize) {
             self.icon_pending = false;
         }
         if self.status.focus != self.focus {
@@ -231,6 +238,10 @@ impl eframe::App for Window {
             Layout::Classic => self.classic(ui, &look),
             Layout::Modern => self.modern(ui, &look),
         };
+        if self.prefs.layout == Layout::Modern {
+            self.stop_learning_elsewhere(ui);
+        }
+        self.learn_touched = false;
         self.file_drop(ui, main);
         self.show_toasts(ui.ctx(), &look, main);
     }
@@ -313,13 +324,12 @@ impl Window {
     }
 
     /// Shows the chosen icon style in the taskbar and at the top of the modern layout.
-    fn show_icon(&mut self, ctx: &egui::Context) {
+    fn show_icon(&mut self) {
         let style = self.config.settings.icon;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon_data(style)))));
         self.logo = None;
         // The window was made with the style it showed last time, so only a change needs this.
-        self.icon_pending = self.prefs.icon != style;
         if self.prefs.icon != style {
+            self.icon_pending = true;
             self.prefs.icon = style;
             self.prefs.save();
         }
@@ -440,6 +450,9 @@ impl Window {
             let (rect, r) = ui.allocate_exact_size(size, Sense::click());
             let label = bind.map_or("Set a keybind".to_string(), |b| format!("Keybind: {b}"));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            if r.is_pointer_button_down_on() {
+                self.learn_touched = true;
+            }
             let p = ui.painter();
             if learning {
                 let (fill, ink) = if look.modern { (look.accent, look.on_accent) } else { (look.highlight, ON_LED) };
