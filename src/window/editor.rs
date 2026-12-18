@@ -11,41 +11,59 @@ impl Window {
         let Some(mut sound) = self.editing.and_then(|id| self.config.sound(id)).cloned() else {
             return;
         };
-        let color = self
-            .config
-            .boards
-            .iter()
-            .find(|b| b.sounds.iter().any(|s| s.id == sound.id))
-            .map_or(0, |b| b.color);
+        let home = self.config.boards.iter().find(|b| b.sounds.iter().any(|s| s.id == sound.id));
+        let color = home.map_or(0, |b| b.color);
+        let home = home.map(|b| b.name.clone()).unwrap_or_default();
         let before = sound.clone();
 
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 44.0;
-            text_field(ui, &mut sound.name, "Name", width);
-            if icon_button(ui, look, icon::CLOSE, "Close").clicked() {
-                self.editing = None;
-            }
-        });
+        if look.modern {
+            ui.horizontal(|ui| {
+                ui.label(caps("Sound", 11.5, look.ink_soft));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, look, icon::CLOSE, "Close").clicked() {
+                        self.editing = None;
+                    }
+                });
+            });
+            let name = egui::TextEdit::singleline(&mut sound.name)
+                .hint_text("Name")
+                .font(bold(18.0))
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(10, 8));
+            ui.add(name);
+            caption(ui, look, &format!("On {home}"));
+        } else {
+            ui.horizontal(|ui| {
+                let width = ui.available_width() - 44.0;
+                text_field(ui, &mut sound.name, "Name", width);
+                if icon_button(ui, look, icon::CLOSE, "Close").clicked() {
+                    self.editing = None;
+                }
+            });
+        }
         ui.add_space(4.0);
 
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        // The modern layout keeps Delete at the bottom of the panel, out of the way.
+        let room = if look.modern { ui.available_height() - 46.0 } else { f32::INFINITY };
+        egui::ScrollArea::vertical().max_height(room).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width() - 4.0);
             self.trimmer(ui, look, &mut sound, led(color));
 
             let playing = self.progress(sound.id).is_some();
             let (glyph, label) = if playing { (icon::STOP, "Stop") } else { (icon::PLAY, "Play") };
             let width = ui.available_width();
-            if button(Some(glyph), label, Kind::Plain).width(width).show(ui, look).clicked() {
+            let kind = if look.modern { Kind::Main } else { Kind::Plain };
+            if button(Some(glyph), label, kind).width(width).show(ui, look).clicked() {
                 self.link.send(if playing { Command::Stop(sound.id) } else { Command::Press(sound.id) });
             }
 
-            section(ui, "Keybind");
+            section(ui, look, "Keybind");
             self.bind_button(ui, look, BindTarget::Sound(sound.id), sound.bind);
 
-            section(ui, &format!("Volume: {:.0}%", sound.volume * 100.0));
+            section(ui, look, &format!("Volume: {:.0}%", sound.volume * 100.0));
             fader(ui, look, "Volume", &mut sound.volume, None);
 
-            section(ui, "When you press it again");
+            section(ui, look, "When you press it again");
             let options = [
                 (Mode::Restart, "Restart"),
                 (Mode::Toggle, "Stop"),
@@ -60,7 +78,7 @@ impl Window {
                 Mode::Hold => "It only plays while you hold the key down.",
             });
 
-            section(ui, "Who hears it");
+            section(ui, look, "Who hears it");
             let options = [
                 (HeardBy::Everyone, "Everyone"),
                 (HeardBy::OnlyOthers, "Only others"),
@@ -73,14 +91,15 @@ impl Window {
             ui.add_space(2.0);
             switch(ui, look, &mut sound.solo, "Stop other sounds first", "");
 
-            ui.add_space(12.0);
-            let width = ui.available_width();
-            let delete = button(Some(icon::DELETE), "Delete sound", Kind::Danger);
-            if delete.width(width).show(ui, look).clicked() {
-                self.editing = None;
-                self.link.send(Command::DeleteSound(sound.id));
+            if !look.modern {
+                ui.add_space(12.0);
+                self.delete_sound_button(ui, look, sound.id);
             }
         });
+        if look.modern {
+            ui.add_space(10.0);
+            self.delete_sound_button(ui, look, sound.id);
+        }
 
         if sound != before
             && let Some(slot) = self.config.sound_mut(sound.id)
@@ -91,6 +110,15 @@ impl Window {
                 sound.name = "Untitled".into();
             }
             self.link.send(Command::EditSound(sound));
+        }
+    }
+
+    fn delete_sound_button(&mut self, ui: &mut Ui, look: &Look, id: u64) {
+        let width = ui.available_width();
+        let delete = button(Some(icon::DELETE), "Delete sound", Kind::Danger);
+        if delete.width(width).show(ui, look).clicked() {
+            self.editing = None;
+            self.link.send(Command::DeleteSound(id));
         }
     }
 
@@ -155,7 +183,12 @@ impl Window {
     }
 }
 
-pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).font(bold(13.5)));
+pub fn section(ui: &mut Ui, look: &Look, title: &str) {
+    if look.modern {
+        ui.add_space(16.0);
+        ui.label(caps(title, 11.5, look.ink_soft));
+    } else {
+        ui.add_space(10.0);
+        ui.label(RichText::new(title).font(bold(13.5)));
+    }
 }

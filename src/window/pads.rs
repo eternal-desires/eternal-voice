@@ -125,35 +125,14 @@ impl Window {
         }
     }
 
-    fn board_options(&mut self, button_response: &egui::Response, look: &Look, board: &Board) {
+    pub(super) fn board_options(&mut self, button_response: &egui::Response, look: &Look, board: &Board) {
         egui::Popup::menu(button_response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(268.0)
             .show(|ui| {
                 ui.set_width(268.0);
                 ui.label(RichText::new("Color").font(bold(13.5)));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (i, (name, color)) in LEDS.iter().enumerate() {
-                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-                        ui.painter().rect_filled(rect.shrink(3.0), 5.0, *color);
-                        let chosen = board.color as usize % LEDS.len() == i;
-                        if chosen || r.hovered() {
-                            let ink = if chosen { look.ink } else { look.ink_soft };
-                            ui.painter().rect_stroke(rect, 7.0, Stroke::new(2.0, ink), StrokeKind::Inside);
-                        }
-                        r.widget_info(|| {
-                            egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, *name)
-                        });
-                        if r.on_hover_text(*name).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            if let Some(b) = self.config.board_mut(board.id) {
-                                b.color = i as u8;
-                            }
-                            let (id, name) = (board.id, board.name.clone());
-                            self.link.send(Command::EditBoard { id, name, color: i as u8 });
-                        }
-                    }
-                });
+                self.colors(ui, look, board);
                 ui.add_space(6.0);
                 ui.label(RichText::new("Keybind to switch to this board").font(bold(13.5)));
                 self.bind_button(ui, look, BindTarget::Board(board.id), board.bind);
@@ -168,7 +147,33 @@ impl Window {
             });
     }
 
-    fn empty_board(&mut self, ui: &mut Ui, look: &Look) {
+    /// The pad colours to choose from for a board.
+    pub(super) fn colors(&mut self, ui: &mut Ui, look: &Look, board: &Board) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // Narrow panels get smaller swatches, so that all of them fit on one row.
+            let size = ((ui.available_width() - 4.0 * (LEDS.len() - 1) as f32) / LEDS.len() as f32).clamp(22.0, 30.0);
+            for (i, (name, color)) in LEDS.iter().enumerate() {
+                let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+                ui.painter().rect_filled(rect.shrink(3.0), 5.0, *color);
+                let chosen = board.color as usize % LEDS.len() == i;
+                if chosen || r.hovered() {
+                    let ink = if chosen { look.ink } else { look.ink_soft };
+                    ui.painter().rect_stroke(rect, 7.0, Stroke::new(2.0, ink), StrokeKind::Inside);
+                }
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, *name));
+                if r.on_hover_text(*name).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if let Some(b) = self.config.board_mut(board.id) {
+                        b.color = i as u8;
+                    }
+                    let (id, name) = (board.id, board.name.clone());
+                    self.link.send(Command::EditBoard { id, name, color: i as u8 });
+                }
+            }
+        });
+    }
+
+    pub(super) fn empty_board(&mut self, ui: &mut Ui, look: &Look) {
         let mut rect = ui.available_rect_before_wrap();
         rect.max -= vec2(12.0, 16.0);
         let r = ui.allocate_rect(rect, Sense::click());
@@ -192,7 +197,7 @@ impl Window {
         }
     }
 
-    fn pick_files(&self, board: u64) {
+    pub(super) fn pick_files(&self, board: u64) {
         let link = self.link.clone();
         system::pick_sounds(move |paths| link.send(Command::Import { board, paths }));
     }
@@ -314,17 +319,21 @@ impl Window {
         let x = if after { rect.max.x + GAP / 2.0 } else { rect.min.x - GAP / 2.0 };
         ui.painter().vline(x, rect.y_range(), Stroke::new(3.0, look.ink));
         if dropped.is_some() {
-            let mut to = index + after as usize;
-            // Taking it out first shifts everything behind it.
-            let from = self.config.board(board).and_then(|b| b.sounds.iter().position(|s| s.id == moving));
-            if from.is_some_and(|f| f < to) {
-                to -= 1;
-            }
-            self.link.send(Command::MoveSound { id: moving, board, to });
+            self.move_sound(moving, board, index + after as usize);
         }
     }
 
-    fn drag_ghost(&self, ui: &Ui, look: &Look) {
+    /// Moves a sound in front of the one at `to` on a board.
+    pub(super) fn move_sound(&mut self, id: u64, board: u64, mut to: usize) {
+        // Taking it out first shifts everything behind it.
+        let from = self.config.board(board).and_then(|b| b.sounds.iter().position(|s| s.id == id));
+        if from.is_some_and(|f| f < to) {
+            to -= 1;
+        }
+        self.link.send(Command::MoveSound { id, board, to });
+    }
+
+    pub(super) fn drag_ghost(&self, ui: &Ui, look: &Look) {
         let ctx = ui.ctx();
         let Some(d) = egui::DragAndDrop::payload::<Dragged>(ctx) else { return };
         let (Dragged::Sound(id), Some(at)) = (*d, ctx.input(|i| i.pointer.latest_pos())) else { return };

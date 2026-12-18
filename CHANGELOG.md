@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- A new layout, and the one a new window starts with: sections on the left, boards as tabs above the sounds, and the
+  sound or board you pick in a panel on the right. Sounds show as large or small tiles or as a list, and the
+  microphone's switches and the volumes are in a bar along the bottom. Settings › Appearance goes back to the classic
+  layout.
+- OLED colours: black, with white text and highlights.
+- A theme colour, which swaps the yellow highlights, or the new layout's cyan, for one of the pad colours.
+- A choice of icons for the taskbar, the tray and the window.
+
 ## 1.3.0
 
 - Settings has noise reduction for your microphone, which takes out fans, hum and typing, and a noise gate that silences

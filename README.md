@@ -53,6 +53,8 @@ Settings has a switch to turn that off and a button to check for updates yoursel
   switch to it.
 - **Noise reduction** in Settings takes fans, hum and typing out of your microphone, and a **noise gate** silences it
   while you aren't talking. Both are off until you turn them on.
+- **Settings › Appearance** chooses the modern or the classic layout, light, dark or OLED colours, a theme colour and
+  the app icon.
 - **Closing the window** leaves Eternal Voice running in the tray. Quit from the tray icon's menu.
 
 Windows hides keys from normal apps while a program that runs as administrator is in front. If a game needs that, run

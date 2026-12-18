@@ -44,6 +44,8 @@ struct Tray {
     normal: HICON,
     muted: HICON,
     shown: bool,
+    /// The icon style that `normal` and `muted` were drawn in.
+    style: u8,
 }
 
 /// Runs until the user quits.
@@ -64,7 +66,8 @@ pub fn run(server: Server, show_window: bool, updated: bool) -> Result<()> {
 
     HOST.with_borrow_mut(|h| {
         h.taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        h.tray = Some(Tray { normal: tray_icon(false), muted: tray_icon(true), shown: false });
+        let style = app.tray_state().2;
+        h.tray = Some(Tray { normal: tray_icon(false, style), muted: tray_icon(true, style), shown: false, style });
     });
     update_tray(hwnd);
     if show_window {
@@ -252,10 +255,10 @@ fn modifier_is_down(modifier: u8) -> bool {
 
 // --- Tray ---
 
-fn tray_icon(muted: bool) -> HICON {
+fn tray_icon(muted: bool, style: u8) -> HICON {
     unsafe {
         let size = GetSystemMetrics(SM_CXSMICON).max(16);
-        let mut pixels = icon::render(size as usize, muted);
+        let mut pixels = icon::render_style(size as usize, muted, style as usize);
         for p in pixels.chunks_exact_mut(4) {
             p.swap(0, 2);
         }
@@ -280,9 +283,16 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
 
 fn update_tray(hwnd: HWND) {
     let Some(app) = APP.get() else { return };
-    let (muted, binds_on) = app.tray_state();
+    let (muted, binds_on, style) = app.tray_state();
     HOST.with_borrow_mut(|h| {
         let Some(tray) = &mut h.tray else { return };
+        if tray.style != style {
+            unsafe {
+                let _ = DestroyIcon(tray.normal);
+                let _ = DestroyIcon(tray.muted);
+            }
+            (tray.normal, tray.muted, tray.style) = (tray_icon(false, style), tray_icon(true, style), style);
+        }
         let mut data = tray_data(hwnd);
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = WM_TRAY;
@@ -313,7 +323,7 @@ fn update_tray(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND, app: &Arc<App>) {
-    let (muted, binds_on) = app.tray_state();
+    let (muted, binds_on, _) = app.tray_state();
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let item = |id: usize, text: PCWSTR, checked: bool| {

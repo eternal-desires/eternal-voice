@@ -87,8 +87,8 @@ impl Button<'_> {
 
         let hover = r.hovered() && self.enabled;
         let (fill, ink) = match self.kind {
-            Kind::Main if hover => (mix(look.ink, look.casing, 0.15), look.casing),
-            Kind::Main => (look.ink, look.casing),
+            Kind::Main if hover => (mix(look.accent, look.casing, 0.15), look.on_accent),
+            Kind::Main => (look.accent, look.on_accent),
             Kind::Plain if hover => (look.well_hover, look.ink),
             Kind::Plain => (look.well, look.ink),
             Kind::Quiet if hover => (look.well, look.ink),
@@ -152,9 +152,10 @@ pub fn switch(ui: &mut Ui, look: &Look, on: &mut bool, label: &str, why: &str) -
     let track = Rect::from_min_size(pos2(rect.max.x - 36.0, rect.min.y), vec2(36.0, 20.0));
     let t = ui.ctx().animate_bool_with_time(r.id, *on, 0.1);
     let off = mix(look.well, look.ink_soft, if r.hovered() { 0.45 } else { 0.3 });
-    ui.painter().rect_filled(track, 10.0, mix(off, look.ink, t));
+    ui.painter().rect_filled(track, 10.0, mix(off, look.accent, t));
     let knob = pos2(egui::lerp(track.min.x + 10.0..=track.max.x - 10.0, t), track.center().y);
-    ui.painter().circle_filled(knob, 7.0, look.casing);
+    let face = if look.modern { mix(look.ink, look.on_accent, t) } else { look.casing };
+    ui.painter().circle_filled(knob, 7.0, face);
     focus_ring(ui, &r, track, look);
     r.on_hover_cursor(CursorIcon::PointingHand).changed()
 }
@@ -176,8 +177,8 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, look: &Look, value: &mut T, opti
         let on = *value == *option;
         r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *label));
         let ink = if on {
-            ui.painter().rect_filled(cell.shrink(3.0), 4.0, look.ink);
-            look.casing
+            ui.painter().rect_filled(cell.shrink(3.0), 4.0, look.accent);
+            look.on_accent
         } else if r.hovered() {
             look.ink
         } else {
@@ -221,9 +222,18 @@ pub fn fader(ui: &mut Ui, look: &Look, label: &str, value: &mut f32, level: Opti
     }
     r.widget_info(|| WidgetInfo::slider(true, *value as f64 * 100.0, label));
 
+    let x = track.min.x + track.width() * *value / MAX;
+    if look.modern {
+        slim(ui, look, &r, track, x, Some(track.min.x + track.width() / MAX));
+        if let Some(level) = level {
+            let under = Rect::from_min_max(pos2(track.min.x, track.center().y + 6.0), pos2(track.max.x, track.center().y + 8.0));
+            meter(ui, under, level, look);
+        }
+        r.on_hover_text(format!("{:.0}%", *value * 100.0)).on_hover_cursor(CursorIcon::ResizeHorizontal);
+        return changed;
+    }
     let p = ui.painter();
     p.rect_filled(track, 3.0, look.well);
-    let x = track.min.x + track.width() * *value / MAX;
     match level {
         Some(level) => leds(ui, track.shrink2(vec2(3.0, 2.0)), level, look),
         None => {
@@ -271,9 +281,14 @@ pub fn slider(ui: &mut Ui, look: &Look, label: &str, value: &mut f32, range: Ran
     }
     r.widget_info(|| WidgetInfo::slider(true, *value as f64, label));
 
+    let x = track.min.x + track.width() * (*value - low) / (high - low);
+    if look.modern {
+        slim(ui, look, &r, track, x, None);
+        r.on_hover_cursor(CursorIcon::ResizeHorizontal);
+        return changed;
+    }
     let p = ui.painter();
     p.rect_filled(track, 3.0, look.well);
-    let x = track.min.x + track.width() * (*value - low) / (high - low);
     p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.max.y)), 3.0, look.ink_soft);
     let cap = Rect::from_center_size(pos2(x, track.center().y), vec2(9.0, 22.0));
     let grip = if r.hovered() || r.dragged() { look.ink } else { mix(look.ink, look.casing, 0.12) };
@@ -282,6 +297,40 @@ pub fn slider(ui: &mut Ui, look: &Look, label: &str, value: &mut f32, range: Ran
     focus_ring(ui, &r, cap, look);
     r.on_hover_cursor(CursorIcon::ResizeHorizontal);
     changed
+}
+
+/// The modern layout's fader: a thin track, filled up to a round knob. `mark` shows where full
+/// volume is.
+fn slim(ui: &Ui, look: &Look, r: &Response, track: Rect, x: f32, mark: Option<f32>) {
+    let p = ui.painter();
+    let line = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
+    p.rect_filled(line, 2.0, look.well);
+    p.rect_filled(Rect::from_min_max(line.min, pos2(x, line.max.y)), 2.0, look.accent);
+    if let Some(m) = mark {
+        p.vline(m, line.min.y - 5.0..=line.min.y - 2.0, Stroke::new(1.0, look.ink_soft));
+    }
+    let hot = r.hovered() || r.dragged();
+    let knob = pos2(x, line.center().y);
+    p.circle_filled(knob, if hot { 8.0 } else { 7.0 }, look.accent);
+    p.circle_filled(knob, 2.5, look.on_accent);
+    if r.has_focus() {
+        p.circle_stroke(knob, 11.0, Stroke::new(2.0, look.ink));
+    }
+}
+
+/// A thin level meter, coloured like the LEDs: green, then amber, then red near the top.
+fn meter(ui: &Ui, rect: Rect, level: f32, look: &Look) {
+    let db = 20.0 * level.max(1e-6).log10();
+    let t = ((db + 54.0) / 54.0).clamp(0.0, 1.0);
+    let p = ui.painter();
+    p.rect_filled(rect, 1.0, mix(look.well, look.casing, 0.4));
+    let color = match db {
+        d if d > -3.0 => LEDS[1].1,
+        d if d > -12.0 => LEDS[0].1,
+        _ if look.dark => LEDS[3].1,
+        _ => Color32::from_rgb(24, 158, 128),
+    };
+    p.rect_filled(Rect::from_min_max(rect.min, pos2(rect.min.x + rect.width() * t, rect.max.y)), 1.0, color);
 }
 
 /// Green up to -12 dB, amber up to -3 dB, red above. The scale covers 54 dB.
@@ -364,4 +413,96 @@ pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Res
 
 pub fn caption(ui: &mut Ui, look: &Look, text: &str) {
     ui.label(egui::RichText::new(text).font(regular(12.5)).color(look.ink_soft));
+}
+
+/// The modern layout's switch: a small track with the label in capitals after it.
+pub fn pill_switch(ui: &mut Ui, look: &Look, on: &mut bool, label: &str, tip: &str) -> bool {
+    let text = ui.painter().layout_job(caps(label, 12.0, look.ink));
+    let (rect, mut r) = ui.allocate_exact_size(vec2(36.0 + 10.0 + text.size().x, 26.0), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
+    let t = ui.ctx().animate_bool_with_time(r.id, *on, 0.1);
+    let track = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 10.0), vec2(36.0, 20.0));
+    let off = if r.hovered() { look.well_hover } else { look.well };
+    let p = ui.painter();
+    p.rect_filled(track, 10.0, mix(off, look.accent, t));
+    let knob = pos2(egui::lerp(track.min.x + 10.0..=track.max.x - 10.0, t), track.center().y);
+    p.circle_filled(knob, 7.0, mix(look.ink, look.on_accent, t));
+    let ink = if *on || r.hovered() { look.ink } else { look.ink_soft };
+    p.galley(pos2(track.max.x + 10.0, rect.center().y - text.size().y / 2.0), text, ink);
+    focus_ring(ui, &r, track, look);
+    let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
+    r.on_hover_cursor(CursorIcon::PointingHand).changed()
+}
+
+/// An icon button that stays lit while it's chosen.
+pub fn icon_toggle(ui: &mut Ui, look: &Look, icon: &str, tip: &str, on: bool, size: f32) -> Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, tip));
+    let p = ui.painter();
+    if on {
+        p.rect_filled(rect, RADIUS, look.well);
+    } else if r.hovered() {
+        p.rect_filled(rect, RADIUS, mix(look.well, look.casing, 0.5));
+    }
+    let ink = if on { look.accent } else if r.hovered() { look.ink } else { look.ink_soft };
+    p.text(rect.center(), Align2::CENTER_CENTER, icon, icons(15.0), ink);
+    focus_ring(ui, &r, rect, look);
+    r.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A small dark box with a number in it, beside a slider.
+pub fn badge(ui: &Ui, look: &Look, right_center: Pos2, text: &str) -> Rect {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), bold(12.0), look.accent);
+    let size = vec2((galley.size().x + 12.0).max(34.0), 20.0);
+    let rect = Rect::from_min_size(pos2(right_center.x - size.x, right_center.y - size.y / 2.0), size);
+    ui.painter().rect_filled(rect, 4.0, look.deep);
+    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, look.line), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, look.accent);
+    rect
+}
+
+/// A label on the left and a value badge on the right, above a slider.
+pub fn slider_label(ui: &mut Ui, look: &Look, label: &str, value: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let text = fitted(ui, label, regular(13.5), look.ink_soft, rect.width() - 50.0, 1);
+    ui.painter().galley(pos2(rect.min.x, rect.center().y - text.size().y / 2.0), text, look.ink_soft);
+    badge(ui, look, pos2(rect.max.x - 4.0, rect.center().y), value);
+}
+
+/// Part of a circle, from `from` to `to` in turns, clockwise from the top.
+pub fn arc(ui: &Ui, center: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) {
+    let steps = ((to - from).abs() * 64.0).ceil().max(2.0) as usize;
+    let points = (0..=steps)
+        .map(|i| {
+            let turn = from + (to - from) * i as f32 / steps as f32;
+            let a = turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            center + radius * vec2(a.cos(), a.sin())
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(points, stroke));
+}
+
+/// Up to two letters that stand for a name: "Drum roll" is "DR", "Airhorn" is "AI".
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).collect();
+    let first = |w: &str| w.chars().find(|c| c.is_alphanumeric());
+    let letters: String = match words.as_slice() {
+        [] => "?".into(),
+        [one] => one.chars().filter(|c| c.is_alphanumeric()).take(2).collect(),
+        [a, b, ..] => first(a).into_iter().chain(first(b)).collect(),
+    };
+    letters.to_uppercase()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn initials_pick_two_letters() {
+        let i = super::initials;
+        assert_eq!([i("Drum roll"), i("Airhorn"), i("  "), i("Ba dum tss"), i("- x")], ["DR", "AI", "?", "BD", "X"]);
+    }
 }
