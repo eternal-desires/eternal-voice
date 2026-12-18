@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 1.4.0
 
 - A new layout, and the one a new window starts with: sections on the left, boards as tabs above the sounds, and the
   sound or board you pick in a panel on the right. Sounds show as large or small tiles or as a list, and the

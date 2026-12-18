@@ -187,7 +187,6 @@ impl App {
         self.lock().focus += 1;
     }
 
-    /// Whether the mic is muted, and whether keybinds are on.
     /// Whether the microphone is muted, whether keybinds are on, and which icon style to show.
     pub fn tray_state(&self) -> (bool, bool, u8) {
         let s = self.lock();
