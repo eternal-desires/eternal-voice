@@ -245,6 +245,68 @@ fn e2e_gets_the_virtual_microphone_back() {
     }
 }
 
+#[test]
+#[ignore = "uses the real microphone"]
+fn e2e_noise_reduction_and_the_gate_reach_the_virtual_microphone() {
+    devices::init_com();
+    let mut app = Running::start("clean");
+    let r = app.until("devices found", |r| r.status.info.virtual_mic.is_some());
+    let mut settings = r.config.unwrap().settings;
+    let list = devices::list(&devices::enumerator().unwrap()).unwrap();
+    let cable = list.resolve_cable(None).unwrap();
+    let real = list.resolve_mic(None, Some(cable)).expect("no microphone");
+    let (mut real, mut virt) =
+        (Capture::open(&real.id).unwrap(), Capture::open(&list.cable_mic(cable).unwrap().id).unwrap());
+    let mut record = |settings: &Settings| {
+        app.client.tell(Command::Settings(settings.clone())).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        real.read(|_| {}).unwrap();
+        virt.read(|_| {}).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(3));
+            real.read(|s| a.extend_from_slice(s)).unwrap();
+            virt.read(|s| b.extend_from_slice(s)).unwrap();
+        }
+        (a, b)
+    };
+    let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt();
+    let db = |v: f32| 20.0 * v.max(1e-9).log10();
+
+    // What arrives has to be the microphone cleaned up as it would be here. The first second is left
+    // out: the copy in the app had been listening before, this one starts from nothing.
+    settings.noise_reduction = true;
+    let (a, b) = record(&settings);
+    let mut clean = a.clone();
+    denoise::NoiseSuppressor::new().process(&mut clean);
+    const SLICE: usize = 12_000;
+    let n = a.len().min(b.len()) - LATEST;
+    let slices = (4..n / SLICE).map(|i| i * SLICE..(i + 1) * SLICE + LATEST);
+    let loud = slices.filter(|r| rms(&clean[r.start..r.start + SLICE]) > 1e-4);
+    let found: Vec<_> = loud.map(|r| best_match(&clean[r.clone()], &b[r])).collect();
+    println!("mic {:.1} dB, cleaned here {:.1} dB, arrived {:.1} dB", db(rms(&a)), db(rms(&clean)), db(rms(&b)));
+    if found.len() < 5 {
+        println!("noise reduction: too little gets through it to compare");
+    } else {
+        let good = found.iter().filter(|f| f.0 > 0.9 && (0.8..1.25).contains(&f.1)).count();
+        let delays = || found.iter().map(|f| f.2);
+        let (least, most) = (delays().fold(f32::MAX, f32::min), delays().fold(0.0, f32::max));
+        println!("noise reduction: {good} of {} slices match, {least:.1} to {most:.1} ms behind", found.len());
+        assert!(good * 4 >= found.len() * 3, "the cleaned microphone didn't come through");
+    }
+
+    // A gate at 0 dB turns everything down that isn't at full scale.
+    settings.noise_reduction = false;
+    settings.noise_gate = true;
+    settings.gate_level = 0.0;
+    let (a, b) = record(&settings);
+    println!("gate at 0 dB: mic {:.1} dB, arrived {:.1} dB", db(rms(&a)), db(rms(&b)));
+    if rms(&a) > 1e-4 {
+        assert!(rms(&b) < rms(&a) * 0.1, "the gate let the microphone through");
+    }
+}
+
 /// 300 ms.
 const LATEST: usize = 14_400;
 

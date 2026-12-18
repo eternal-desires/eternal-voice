@@ -28,6 +28,26 @@ impl Window {
             section(ui, "Your microphone");
             let mics: Vec<&Device> = devices.inputs.iter().filter(|d| !d.is_cable()).collect();
             pick(ui, "mic", &mut s.mic, &mics, info.mic.as_deref());
+            ui.add_space(10.0);
+            switch(
+                ui,
+                look,
+                &mut s.noise_reduction,
+                "Reduce background noise",
+                "Takes fans, hum and typing out of your microphone. Others hear you 30 ms later.",
+            );
+            ui.add_space(6.0);
+            switch(ui, look, &mut s.noise_gate, "Noise gate", "Silences your microphone while you aren't talking.");
+            if s.noise_gate {
+                ui.add_space(2.0);
+                let default = denoise::gate::DEFAULT_THRESHOLD_DB;
+                slider(ui, look, "Noise gate level", &mut s.gate_level, GATE_LOWEST..=0.0, default);
+                let level = format!(
+                    "{:.0} dB. Raise it if noise still gets through, lower it if the start of your words gets cut off.",
+                    s.gate_level
+                );
+                caption(ui, look, &level);
+            }
             section(ui, "Virtual microphone");
             // Cables come first. Real speakers are only here in case a cable isn't recognised.
             let mut outputs: Vec<&Device> = devices.outputs.iter().collect();

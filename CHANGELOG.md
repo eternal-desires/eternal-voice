@@ -1,5 +1,11 @@
 # Changes
 
+## 1.3.0
+
+- Settings has noise reduction for your microphone, which takes out fans, hum and typing, and a noise gate that silences
+  it while you aren't talking, with a level to set. Both are off at first. With noise reduction on, others hear you
+  30 ms later.
+
 ## 1.2.2
 
 - Starts with Windows again after an antivirus program has removed and restored it. Its sign-in task is now made new each

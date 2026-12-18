@@ -71,6 +71,12 @@ pub struct Shared {
     pub mic_level: AtomicF32,
     pub out_level: AtomicF32,
     pub listening: AtomicBool,
+    /// Background noise reduction on the microphone.
+    pub denoise: AtomicBool,
+    /// Noise gate on the microphone, after the noise reduction.
+    pub gate: AtomicBool,
+    /// Gate threshold in dB, -60 to 0.
+    pub gate_db: AtomicF32,
     quitting: AtomicBool,
     ring: MicRing,
     selection: Mutex<Selection>,
@@ -142,6 +148,9 @@ impl Engine {
             mic_level: AtomicF32::default(),
             out_level: AtomicF32::default(),
             listening: AtomicBool::new(false),
+            denoise: AtomicBool::new(false),
+            gate: AtomicBool::new(false),
+            gate_db: AtomicF32::new(denoise::gate::DEFAULT_THRESHOLD_DB),
             quitting: AtomicBool::new(false),
             ring: MicRing::new(),
             selection: Mutex::new(selection),
@@ -376,9 +385,73 @@ fn raise(level: &AtomicF32, samples: &[f32]) {
     }
 }
 
+/// Noise reduction and gate for the microphone, run on the mic thread before the ring.
+struct Cleanup {
+    ns: denoise::NoiseSuppressor,
+    gate: denoise::NoiseGate,
+    gate_db: f32,
+    was_on: (bool, bool),
+    /// Room for what the mic delivers at once. The ring has to get each delivery whole, because it
+    /// learns from their size how far ahead it has to stay.
+    buf: Box<[f32]>,
+}
+
+impl Cleanup {
+    fn new() -> Self {
+        Self {
+            ns: denoise::NoiseSuppressor::new(),
+            gate: denoise::NoiseGate::new(denoise::SAMPLE_RATE),
+            gate_db: f32::NAN,
+            was_on: (false, false),
+            buf: vec![0.0; 9_600].into_boxed_slice(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.ns.reset();
+        self.gate.reset();
+    }
+
+    /// Passes the samples on to `f`, with the noise taken out and gated below `gate` dB if asked.
+    /// Allocates nothing.
+    fn run(&mut self, denoise: bool, gate: Option<f32>, samples: &[f32], mut f: impl FnMut(&[f32])) {
+        let on = (denoise, gate.is_some());
+        // Start each from silence when switched on, rather than playing out what was left in it.
+        if on.0 && !self.was_on.0 {
+            self.ns.reset();
+        }
+        if on.1 && !self.was_on.1 {
+            self.gate.reset();
+        }
+        self.was_on = on;
+        if !on.0 && !on.1 {
+            return f(samples);
+        }
+        if let Some(db) = gate
+            && db != self.gate_db
+        {
+            self.gate_db = db;
+            self.gate.set_threshold_db(db);
+        }
+        for chunk in samples.chunks(self.buf.len()) {
+            let b = &mut self.buf[..chunk.len()];
+            b.copy_from_slice(chunk);
+            if on.0 {
+                self.ns.process(b);
+            }
+            if on.1 {
+                self.gate.process(b);
+            }
+            f(b);
+        }
+    }
+}
+
 fn record(shared: &Shared) {
     devices::init_com();
     boost();
+    denoise::NoiseSuppressor::preload();
+    let mut cleanup = Box::new(Cleanup::new());
     let mut stream: Option<Capture> = None;
     let mut target: Option<String> = None;
     let mut generation = u64::MAX;
@@ -403,6 +476,7 @@ fn record(shared: &Shared) {
             None => match Capture::open(id) {
                 Ok(s) => {
                     shared.set_error(|i| &mut i.mic_error, None);
+                    cleanup.reset();
                     stream.insert(s)
                 }
                 Err(e) => {
@@ -417,8 +491,11 @@ fn record(shared: &Shared) {
             continue;
         }
         let read = s.read(|samples| {
-            shared.ring.write(samples);
-            raise(&shared.mic_level, samples);
+            let gate = shared.gate.load(Relaxed).then(|| shared.gate_db.get());
+            cleanup.run(shared.denoise.load(Relaxed), gate, samples, |samples| {
+                shared.ring.write(samples);
+                raise(&shared.mic_level, samples);
+            });
         });
         if let Err(e) = read {
             crate::log!("audio: lost the microphone: {}", describe(&e));
@@ -627,4 +704,62 @@ fn choose(shared: &Shared, list: DeviceList, restarted: &[String]) -> Option<Str
     }
     shared.info.lock().unwrap().devices = list;
     virtual_id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Noise with bursts of a buzzy tone, like a voice in a noisy room.
+    fn room(n: usize) -> Vec<f32> {
+        let mut seed = 7u32;
+        (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.02;
+                let talking = (i / 12_000) % 2 == 0;
+                let voice = if talking { (i as f32 * 0.0262).sin().signum() * 0.2 } else { 0.0 };
+                noise + voice
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cleanup_hands_on_each_delivery_whole_and_in_order() {
+        let input = room(96_000);
+        let mut want = input.clone();
+        let mut gate = denoise::NoiseGate::new(denoise::SAMPLE_RATE);
+        gate.set_threshold_db(-30.0);
+        denoise::NoiseSuppressor::new().process(&mut want);
+        gate.process(&mut want);
+
+        let mut cleanup = Cleanup::new();
+        let (mut got, mut at) = (Vec::new(), 0);
+        for size in [441, 480, 1056, 13, 9_600, 12_000].into_iter().cycle() {
+            let delivery = &input[at..(at + size).min(input.len())];
+            let mut calls = 0;
+            cleanup.run(true, Some(-30.0), delivery, |s| {
+                calls += 1;
+                got.extend_from_slice(s);
+            });
+            assert_eq!(calls, delivery.len().div_ceil(9_600), "{} samples came in {calls} parts", delivery.len());
+            at += delivery.len();
+            if at == input.len() {
+                break;
+            }
+        }
+        assert!(got == want, "the result differs from one long run");
+    }
+
+    #[test]
+    fn cleanup_passes_the_mic_straight_on_when_off() {
+        let input = room(4_800);
+        let mut cleanup = Cleanup::new();
+        cleanup.run(false, None, &input, |s| assert_eq!(s.as_ptr(), input.as_ptr()));
+        // Switched on later, it starts afresh, as if new.
+        let (mut got, mut want) = (Vec::new(), input.clone());
+        cleanup.run(true, None, &input, |s| got.extend_from_slice(s));
+        denoise::NoiseSuppressor::new().process(&mut want);
+        assert!(got == want);
+    }
 }

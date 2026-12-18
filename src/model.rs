@@ -106,6 +106,11 @@ pub struct Settings {
     /// How loud sounds are in the user's own headphones.
     pub monitor_volume: f32,
     pub mic_muted: bool,
+    /// Takes background noise out of the microphone.
+    pub noise_reduction: bool,
+    /// Silences the microphone below `gate_level` dB.
+    pub noise_gate: bool,
+    pub gate_level: f32,
     pub hear_mic: bool,
     pub always_on: bool,
     pub even_loudness: bool,
@@ -129,6 +134,9 @@ impl Default for Settings {
             out_volume: 1.0,
             monitor_volume: 0.7,
             mic_muted: false,
+            noise_reduction: false,
+            noise_gate: false,
+            gate_level: denoise::gate::DEFAULT_THRESHOLD_DB,
             hear_mic: false,
             always_on: false,
             even_loudness: true,
@@ -214,6 +222,9 @@ impl Sound {
 pub const MAX_VOLUME: f32 = 1.5;
 
 /// Ears judge loudness in ratios, so a squared slider feels even from end to end.
+/// The lowest noise gate level that can be set, in dB.
+pub const GATE_LOWEST: f32 = -60.0;
+
 pub fn gain(volume: f32) -> f32 {
     volume * volume
 }

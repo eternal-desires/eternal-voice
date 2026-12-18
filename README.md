@@ -51,6 +51,8 @@ Settings has a switch to turn that off and a button to check for updates yoursel
   receives the key.
 - By default, only the selected board's keybinds respond, so boards can share keys. A board can have its own keybind to
   switch to it.
+- **Noise reduction** in Settings takes fans, hum and typing out of your microphone, and a **noise gate** silences it
+  while you aren't talking. Both are off until you turn them on.
 - **Closing the window** leaves Eternal Voice running in the tray. Quit from the tray icon's menu.
 
 Windows hides keys from normal apps while a program that runs as administrator is in front. If a game needs that, run
@@ -81,6 +83,7 @@ Measured on the PC it was written on:
 | Delay of your voice, through VB-CABLE | 113 to 135 ms |
 | Background memory (private) | about 4 MB |
 | Background CPU while carrying the mic | 0.2 to 0.3% of one core |
+| The same with noise reduction and the noise gate | about 3% of one core, and your voice 30 ms later |
 | Window memory, while open | about 100 MB |
 
 - VB-CABLE's part of the delay is its own buffer of 7168 samples. `VBCABLE_ControlPanel.exe` in
@@ -126,6 +129,7 @@ entry.
 | `src/install.rs`, `src/autostart.rs` | Installing, and starting with Windows |
 | `src/update.rs` | Finding, checking and installing updates |
 | `src/cable.rs`, `vendor/vb-cable/` | Offering and installing VB-CABLE, and its unmodified package |
+| `crates/denoise/` | Noise reduction (Xiph.Org's RNNoise, ported to Rust) and the noise gate |
 
 ### Releasing
 

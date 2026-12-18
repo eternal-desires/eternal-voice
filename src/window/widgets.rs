@@ -6,6 +6,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, WidgetInfo, Role, pos2, vec2,
 };
 use egui::text::{LayoutJob, TextWrapping};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 /// Lays out text that ends in "…" when it doesn't fit.
@@ -239,6 +240,47 @@ pub fn fader(ui: &mut Ui, look: &Look, label: &str, value: &mut f32, level: Opti
     focus_ring(ui, &r, cap, look);
     r.on_hover_text(format!("{:.0}%", *value * 100.0))
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
+    changed
+}
+
+/// A plain slider for a setting that isn't a volume. Moves in whole steps; a double click goes back
+/// to `default`.
+pub fn slider(ui: &mut Ui, look: &Look, label: &str, value: &mut f32, range: RangeInclusive<f32>, default: f32) -> bool {
+    let (low, high) = (*range.start(), *range.end());
+    let (rect, mut r) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 10.0, 6.0));
+    let before = *value;
+    if r.double_clicked() {
+        *value = default;
+    } else if (r.dragged() || r.clicked())
+        && let Some(p) = r.interact_pointer_pos()
+    {
+        let t = ((p.x - track.min.x) / track.width()).clamp(0.0, 1.0);
+        *value = (low + t * (high - low)).round();
+    }
+    if r.has_focus() {
+        let step = ui.input(|i| {
+            i.num_presses(Key::ArrowRight) as f32 - i.num_presses(Key::ArrowLeft) as f32
+        });
+        *value = (*value + step).clamp(low, high);
+    }
+    let changed = *value != before;
+    if changed {
+        r.mark_changed();
+    }
+    r.widget_info(|| WidgetInfo::slider(true, *value as f64, label));
+
+    let p = ui.painter();
+    p.rect_filled(track, 3.0, look.well);
+    let x = track.min.x + track.width() * (*value - low) / (high - low);
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.max.y)), 3.0, look.ink_soft);
+    let cap = Rect::from_center_size(pos2(x, track.center().y), vec2(9.0, 22.0));
+    let grip = if r.hovered() || r.dragged() { look.ink } else { mix(look.ink, look.casing, 0.12) };
+    p.rect_filled(cap, 3.0, grip);
+    p.vline(cap.center().x, cap.shrink(5.0).y_range(), Stroke::new(1.0, look.casing));
+    focus_ring(ui, &r, cap, look);
+    r.on_hover_cursor(CursorIcon::ResizeHorizontal);
     changed
 }
 

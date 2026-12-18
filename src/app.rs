@@ -222,6 +222,9 @@ impl App {
         shared.monitor_gain.set(gain(set.monitor_volume));
         shared.mic_muted.store(set.mic_muted, Relaxed);
         shared.hear_mic.store(set.hear_mic, Relaxed);
+        shared.denoise.store(set.noise_reduction, Relaxed);
+        shared.gate.store(set.noise_gate, Relaxed);
+        shared.gate_db.set(set.gate_level.clamp(GATE_LOWEST, 0.0));
         shared.always_on.store(set.always_on, Relaxed);
         shared.kick();
         self.engine.select(selection(set));

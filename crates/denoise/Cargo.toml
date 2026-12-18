@@ -1,0 +1,10 @@
+[package]
+name = "denoise"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+repository = "https://github.com/eternal-desires/eternal-voice"
+description = "Microphone noise suppression: a pure-Rust port of Xiph's RNNoise 0.2 (little model), plus a noise gate"
+
+[dependencies]

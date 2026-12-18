@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $target = 'x86_64-pc-windows-msvc'
 $used = cargo tree --locked --edges normal --target $target --prefix none --format '{p}' | ForEach-Object { ($_ -split ' ')[0..1] -join ' ' } | Sort-Object -Unique
 $packages = (cargo metadata --locked --format-version 1 --filter-platform $target | Out-String | ConvertFrom-Json).packages |
-    Where-Object { $_.source -and $used -contains "$($_.name) v$($_.version)" } | Sort-Object name
+    Where-Object { $_.name -ne 'eternal-voice' -and $used -contains "$($_.name) v$($_.version)" } | Sort-Object name
 
 # Many libraries share the same text, so print each one once.
 $texts = [ordered]@{}
