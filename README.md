@@ -53,6 +53,9 @@ Settings has a switch to turn that off and a button to check for updates yoursel
   switch to it.
 - **Noise reduction** in Settings takes fans, hum and typing out of your microphone, and a **noise gate** silences it
   while you aren't talking. Both are off until you turn them on.
+- **App profiles** in Settings switch your microphone, headphones and noise settings while an app is open, such as a VR
+  headset's while you're in VR. Choose the app from the ones that are open, or its .exe file. When it closes, everything
+  goes back to normal within two seconds. If a profile's device isn't connected, everything stays normal until it is.
 - **Settings › Appearance** chooses the modern or the classic layout, light, dark or OLED colours, a theme colour and
   the app icon.
 - **Closing the window** leaves Eternal Voice running in the tray. Quit from the tray icon's menu.
@@ -86,11 +89,13 @@ Measured on the PC it was written on:
 | Background memory (private) | about 4 MB |
 | Background CPU while carrying the mic | 0.2 to 0.3% of one core |
 | The same with noise reduction and the noise gate | about 3% of one core and 5 MB more, and your voice 30 ms later |
+| An app profile, with 300 programs running | about 0.4% of one core more |
 | Window memory, while open | about 100 MB |
 
 - VB-CABLE's part of the delay is its own buffer of 7168 samples. `VBCABLE_ControlPanel.exe` in
   `C:\Program Files\VB\CABLE` can make it smaller, but too small a buffer crackles.
 - It starts from a logon task, because Windows delays programs in the usual startup list. That list is only a backup.
+- Only with an app profile does it look at which programs are running, every two seconds.
 - It only opens your microphone while some app listens to the virtual one, or while Eternal Voice's window is open.
 - `%APPDATA%\Eternal Voice\eternal-voice.log` notes how long each start took, and how long after you signed in it was
   ready.
@@ -123,7 +128,7 @@ entry.
 | Where | What |
 |---|---|
 | `src/background.rs` | Hidden window, keyboard input, tray icon |
-| `src/app.rs` | Boards, sounds, and what each key does |
+| `src/app.rs` | Boards, sounds, what each key does, and which profile is in use |
 | `src/audio/engine.rs` | Audio threads, choosing devices, noticing listeners |
 | `src/audio/` | Decoding, resampling, mixing, the microphone's buffer |
 | `src/ipc.rs` | The pipe between the two processes |

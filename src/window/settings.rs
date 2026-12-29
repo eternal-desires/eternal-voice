@@ -22,6 +22,7 @@ impl Window {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(if look.modern { 640.0 } else { 520.0 });
             self.group(ui, look, icon::VOLUME, "Sound devices", Self::devices);
+            self.group(ui, look, "\u{ECAA}", "App profiles", Self::profiles);
             self.group(ui, look, "\u{E765}", "Keybinds", Self::keybinds);
             self.group(ui, look, "\u{E7E8}", "Starting up", |this, ui, look| {
                 ui.add_space(6.0);
@@ -79,31 +80,26 @@ impl Window {
 
     fn devices(&mut self, ui: &mut Ui, look: &Look) {
         let devices = self.status.info.devices.clone();
-        let info = self.status.info.clone();
+        let mut info = self.status.info.clone();
+        let in_use = self.profile_in_use().map(|p| p.name.clone());
+        if in_use.is_some() {
+            // What's in use now says nothing about the normal devices.
+            (info.mic, info.monitor) = (None, None);
+        }
+        if !self.config.profiles.is_empty() {
+            ui.add_space(6.0);
+            // There's always a line here, so that the page doesn't jump when a profile starts or ends.
+            caption(ui, look, &match in_use {
+                Some(name) => format!("The profile {name} is in use. These are the normal devices, for when its app closes."),
+                None => "These are the normal devices. A profile can change them while its app is open.".into(),
+            });
+        }
         let s = &mut self.config.settings;
         section(ui, look, "Your microphone");
         let mics: Vec<&Device> = devices.inputs.iter().filter(|d| !d.is_cable()).collect();
         pick(ui, "mic", &mut s.mic, &mics, info.mic.as_deref());
         ui.add_space(10.0);
-        switch(
-            ui,
-            look,
-            &mut s.noise_reduction,
-            "Reduce background noise",
-            "Takes fans, hum and typing out of your microphone. Others hear you 30 ms later.",
-        );
-        ui.add_space(6.0);
-        switch(ui, look, &mut s.noise_gate, "Noise gate", "Silences your microphone while you aren't talking.");
-        if s.noise_gate {
-            ui.add_space(2.0);
-            let default = denoise::gate::DEFAULT_THRESHOLD_DB;
-            slider(ui, look, "Noise gate level", &mut s.gate_level, GATE_LOWEST..=0.0, default);
-            let level = format!(
-                "{:.0} dB. Raise it if noise still gets through, lower it if the start of your words gets cut off.",
-                s.gate_level
-            );
-            caption(ui, look, &level);
-        }
+        noise_settings(ui, look, &mut s.noise);
         section(ui, look, "Virtual microphone");
         // Cables come first. Real speakers are only here in case a cable isn't recognised.
         let mut outputs: Vec<&Device> = devices.outputs.iter().collect();
@@ -196,7 +192,7 @@ impl Window {
         });
         section(ui, look, "App icon");
         self.icon_picker(ui, look);
-        caption(ui, look, "Shown in the taskbar, the tray and the app. The Start menu keeps the original.");
+        caption(ui, look, "Shown in the taskbar, the tray and the app. The Start menu, and a taskbar pin made from it, keep the original.");
     }
 
     /// The theme's own highlight colour, or one of the pad colours instead.
@@ -330,6 +326,35 @@ impl Window {
                 }
             });
         });
+    }
+}
+
+/// The switches and levels for noise reduction and the noise gate.
+pub(super) fn noise_settings(ui: &mut Ui, look: &Look, noise: &mut Noise) {
+    switch(
+        ui,
+        look,
+        &mut noise.reduction,
+        "Reduce background noise",
+        "Takes fans, hum and typing out of your microphone. Others hear you 30 ms later.",
+    );
+    if noise.reduction {
+        ui.add_space(2.0);
+        slider(ui, look, "Noise reduction strength", &mut noise.strength, STRENGTH_LOWEST..=100.0, 100.0);
+        let strength = format!("{:.0}%. Lower it if your voice sounds thin or parts of it go missing.", noise.strength);
+        caption(ui, look, &strength);
+    }
+    ui.add_space(6.0);
+    switch(ui, look, &mut noise.gate, "Noise gate", "Silences your microphone while you aren't talking.");
+    if noise.gate {
+        ui.add_space(2.0);
+        let default = denoise::gate::DEFAULT_THRESHOLD_DB;
+        slider(ui, look, "Noise gate level", &mut noise.gate_level, GATE_LOWEST..=0.0, default);
+        let level = format!(
+            "{:.0} dB. Raise it if noise still gets through, lower it if the start of your words gets cut off.",
+            noise.gate_level
+        );
+        caption(ui, look, &level);
     }
 }
 

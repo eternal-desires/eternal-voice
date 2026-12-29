@@ -7,9 +7,12 @@ mod link;
 mod look;
 mod modern;
 mod pads;
+mod profiles;
+mod programs;
 mod settings;
 mod strip;
 mod system;
+mod taskbar;
 mod tiles;
 mod widgets;
 
@@ -21,8 +24,10 @@ use eframe::egui::{
 };
 use link::Link;
 use look::*;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::{Duration, Instant};
 use widgets::*;
+use windows::Win32::Foundation::HWND;
 
 pub use system::{Dialog, ask, busy, message, open_url, tell};
 
@@ -48,6 +53,12 @@ pub struct Window {
     prefs: Prefs,
     /// The board whose tab was last scrolled into view.
     tabs_shown: Option<u64>,
+    /// The profile whose settings are unfolded.
+    profile_shown: Option<u64>,
+    /// The profile being renamed, and what's been typed so far.
+    profile_name: Option<(u64, String)>,
+    /// The programs that were open when a menu asked for them.
+    programs: Vec<programs::Program>,
     /// A click this frame landed on something that sets a keybind.
     learn_touched: bool,
     logo: Option<egui::TextureHandle>,
@@ -55,6 +66,8 @@ pub struct Window {
     icon_styles: Vec<egui::TextureHandle>,
     /// The taskbar still shows another icon style than the one chosen.
     icon_pending: bool,
+    /// This window, as Windows knows it.
+    handle: Option<HWND>,
 }
 
 /// What's being dragged to a new place.
@@ -151,12 +164,21 @@ pub fn run() {
                 held: None,
                 prefs: g,
                 tabs_shown: None,
+                profile_shown: None,
+                profile_name: None,
+                programs: vec![],
                 learn_touched: false,
                 logo: None,
                 icon_styles: vec![],
                 icon_pending: false,
+                handle: match cc.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as *mut _)),
+                    _ => None,
+                },
             };
             window.restyle(&cc.egui_ctx);
+            // The one that the window was just made with.
+            window.identify(window.prefs.icon);
             window.show_icon();
             Ok(Box::new(window))
         }),
@@ -191,6 +213,7 @@ impl eframe::App for Window {
         });
         if closing {
             self.remember_size(ctx);
+            let _ = self.handle.map(taskbar::forget);
         }
         // A text box keeps its cursor when the user switches to a game, where keybinds must work.
         let news = self.link.news(focused && ctx.text_edit_focused(), !focused || minimized);
@@ -199,7 +222,12 @@ impl eframe::App for Window {
         }
         if let Some(config) = news.config {
             let (theme, icon, accent) = (self.config.settings.theme, self.config.settings.icon, self.config.settings.accent);
-            self.config = config;
+            let old = std::mem::replace(&mut self.config, config);
+            // One that was just added opens, so that it can be set up right away.
+            let known = |id| old.profiles.iter().any(|p| p.id == id);
+            if let Some(new) = self.config.profiles.iter().find(|p| !known(p.id)) {
+                self.profile_shown = Some(new.id);
+            }
             if self.config.settings.theme != theme || self.config.settings.accent != accent {
                 self.restyle(ctx);
             }
@@ -216,6 +244,7 @@ impl eframe::App for Window {
         // eframe gives the window its first icon once it's active, so ours has to come after that.
         if self.icon_pending && focused && system::set_window_icon(self.config.settings.icon as usize) {
             self.icon_pending = false;
+            self.identify(self.config.settings.icon);
         }
         if self.status.focus != self.focus {
             self.focus = self.status.focus;
@@ -333,6 +362,11 @@ impl Window {
             self.prefs.icon = style;
             self.prefs.save();
         }
+    }
+
+    /// Has the taskbar show the icon that the window has now, which is this style.
+    fn identify(&self, style: u8) {
+        let _ = self.handle.map(|h| taskbar::identify(h, style as usize));
     }
 
     fn change_settings(&mut self) {

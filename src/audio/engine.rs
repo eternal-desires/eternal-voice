@@ -73,10 +73,15 @@ pub struct Shared {
     pub listening: AtomicBool,
     /// Background noise reduction on the microphone.
     pub denoise: AtomicBool,
+    /// How much of the noise to take out, in percent.
+    pub denoise_strength: AtomicF32,
     /// Noise gate on the microphone, after the noise reduction.
     pub gate: AtomicBool,
     /// Gate threshold in dB, -60 to 0.
     pub gate_db: AtomicF32,
+    /// Tells whoever follows the profiles to look again: devices came or went, and `info` knows about
+    /// it, or the profiles changed.
+    pub devices_moved: Event,
     quitting: AtomicBool,
     ring: MicRing,
     selection: Mutex<Selection>,
@@ -149,8 +154,10 @@ impl Engine {
             out_level: AtomicF32::default(),
             listening: AtomicBool::new(false),
             denoise: AtomicBool::new(false),
+            denoise_strength: AtomicF32::new(100.0),
             gate: AtomicBool::new(false),
             gate_db: AtomicF32::new(denoise::gate::DEFAULT_THRESHOLD_DB),
+            devices_moved: Event::new()?,
             quitting: AtomicBool::new(false),
             ring: MicRing::new(),
             selection: Mutex::new(selection),
@@ -199,6 +206,13 @@ impl Engine {
 
     pub fn info(&self) -> Info {
         self.shared.info.lock().unwrap().clone()
+    }
+
+    /// Goes on as if Windows had listed these devices.
+    #[cfg(test)]
+    pub fn pretend(&self, devices: DeviceList) -> Selection {
+        choose(&self.shared, devices, &[]);
+        self.shared.selection.lock().unwrap().clone()
     }
 
     pub fn set_window_open(&self, open: bool) {
@@ -415,10 +429,10 @@ impl Cleanup {
         self.gate.reset();
     }
 
-    /// Passes the samples on to `f`, with the noise taken out and gated below `gate` dB if asked.
-    /// Allocates nothing, except the first time noise reduction is switched on.
-    fn run(&mut self, denoise: bool, gate: Option<f32>, samples: &[f32], mut f: impl FnMut(&[f32])) {
-        let on = (denoise, gate.is_some());
+    /// Passes the samples on to `f`, with `denoise` percent of the noise taken out and gated below
+    /// `gate` dB if asked. Allocates nothing, except the first time noise reduction is switched on.
+    fn run(&mut self, denoise: Option<f32>, gate: Option<f32>, samples: &[f32], mut f: impl FnMut(&[f32])) {
+        let on = (denoise.is_some(), gate.is_some());
         // Start each from silence when switched on, rather than playing out what was left in it.
         if on.0 && !self.was_on.0 {
             match &mut self.ns {
@@ -432,6 +446,9 @@ impl Cleanup {
         self.was_on = on;
         if !on.0 && !on.1 {
             return f(samples);
+        }
+        if let (Some(strength), Some(ns)) = (denoise, &mut self.ns) {
+            ns.set_strength(strength);
         }
         if let Some(db) = gate
             && db != self.gate_db
@@ -498,8 +515,9 @@ fn record(shared: &Shared) {
             continue;
         }
         let read = s.read(|samples| {
+            let denoise = shared.denoise.load(Relaxed).then(|| shared.denoise_strength.get());
             let gate = shared.gate.load(Relaxed).then(|| shared.gate_db.get());
-            cleanup.run(shared.denoise.load(Relaxed), gate, samples, |samples| {
+            cleanup.run(denoise, gate, samples, |samples| {
                 shared.ring.write(samples);
                 raise(&shared.mic_level, samples);
             });
@@ -709,7 +727,10 @@ fn choose(shared: &Shared, list: DeviceList, restarted: &[String]) -> Option<Str
         drop(now);
         shared.kick();
     }
-    shared.info.lock().unwrap().devices = list;
+    let old = std::mem::replace(&mut shared.info.lock().unwrap().devices, list.clone());
+    if old != list {
+        shared.devices_moved.set();
+    }
     virtual_id
 }
 
@@ -745,7 +766,7 @@ mod tests {
         for size in [441, 480, 1056, 13, 9_600, 12_000].into_iter().cycle() {
             let delivery = &input[at..(at + size).min(input.len())];
             let mut calls = 0;
-            cleanup.run(true, Some(-30.0), delivery, |s| {
+            cleanup.run(Some(100.0), Some(-30.0), delivery, |s| {
                 calls += 1;
                 got.extend_from_slice(s);
             });
@@ -762,11 +783,24 @@ mod tests {
     fn cleanup_passes_the_mic_straight_on_when_off() {
         let input = room(4_800);
         let mut cleanup = Cleanup::new();
-        cleanup.run(false, None, &input, |s| assert_eq!(s.as_ptr(), input.as_ptr()));
+        cleanup.run(None, None, &input, |s| assert_eq!(s.as_ptr(), input.as_ptr()));
         // Switched on later, it starts afresh, as if new.
         let (mut got, mut want) = (Vec::new(), input.clone());
-        cleanup.run(true, None, &input, |s| got.extend_from_slice(s));
+        cleanup.run(Some(100.0), None, &input, |s| got.extend_from_slice(s));
         denoise::NoiseSuppressor::new().process(&mut want);
         assert!(got == want);
+    }
+
+    #[test]
+    fn a_lower_strength_leaves_more_of_the_noise() {
+        let input = &room(96_000);
+        let quiet = |strength| {
+            let mut out = Vec::new();
+            Cleanup::new().run(Some(strength), None, input, |s| out.extend_from_slice(s));
+            // Nobody talks in the last quarter second.
+            out[out.len() - 9_600..].iter().map(|v| v * v).sum::<f32>().sqrt()
+        };
+        let (full, half, least) = (quiet(100.0), quiet(50.0), quiet(10.0));
+        assert!(full < half * 0.5 && half < least * 0.8, "{full} {half} {least}");
     }
 }

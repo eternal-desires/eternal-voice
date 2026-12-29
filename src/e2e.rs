@@ -26,7 +26,9 @@ impl Running {
         // The client in this process has to look for the same copy.
         unsafe { std::env::set_var("ETERNAL_VOICE_DATA", &dir) };
         let exe = std::env::current_exe().unwrap();
-        let exe = exe.parent().unwrap().parent().unwrap().join("eternal-voice.exe");
+        // Cargo has moved its test programs deeper over time, but the app stays at the top.
+        let exe = exe.ancestors().map(|a| a.join("eternal-voice.exe")).find(|e| e.exists());
+        let exe = exe.expect("build it first, with cargo build --release");
         let process = Process::new(exe).arg("--background").spawn().unwrap();
         let client = Client::wait(Duration::from_secs(5)).expect("it didn't start");
         Self { process, client, dir }
@@ -172,6 +174,66 @@ fn e2e_notices_when_an_app_starts_and_stops_listening() {
     println!("noticed it leave after {:.0} ms", start.elapsed().as_secs_f32() * 1000.0);
 }
 
+/// Uses a copy of ping.exe as the game.
+#[test]
+#[ignore = "switches between real audio devices"]
+fn e2e_a_profile_follows_its_app() {
+    use std::os::windows::process::CommandExt;
+    let mut app = Running::start("profiles");
+    let r = app.until("devices found", |r| r.status.info.monitor.is_some());
+    let normal = r.status.info.monitor.clone();
+    // Nobody who's listening should hear the microphone twice.
+    let settings = Settings { mic_muted: true, ..r.config.unwrap().settings };
+    app.client.tell(Command::Settings(settings)).unwrap();
+    let speakers = r.status.info.devices.outputs.iter().filter(|d| !d.is_cable());
+    let Some(other) = speakers.map(|d| d.name.clone()).find(|n| Some(n) != normal.as_ref()) else {
+        println!("skipped: this PC has only one playback device");
+        return;
+    };
+    let game = app.dir.join("Eternal Voice test game.exe");
+    std::fs::copy(r"C:\Windows\System32\PING.EXE", &game).unwrap();
+    let play = || {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        Process::new(&game).args(["-n", "60", "127.0.0.1"]).creation_flags(NO_WINDOW).spawn().unwrap()
+    };
+    let file = "eternal voice TEST game.exe".to_string();
+    app.client.tell(Command::AddProfile { name: "Game".into(), app: file }).unwrap();
+    let r = app.until("profile", |r| !r.config.as_ref().unwrap().profiles.is_empty());
+    let mut profile = r.config.unwrap().profiles[0].clone();
+    // Windows gave it a new id since then, so only the name can find it.
+    profile.monitor = Some(devices::KnownDevice { id: "an older id".into(), name: other.clone() });
+    profile.noise = Noise { reduction: true, strength: 50.0, ..Default::default() };
+    app.client.tell(Command::EditProfile(profile.clone())).unwrap();
+    let uses = |r: &Response| (r.status.profile, r.status.info.monitor.clone());
+    let before = (None, normal);
+    assert_eq!(uses(&app.poll()), before);
+
+    for _ in 0..2 {
+        let start = Instant::now();
+        let mut process = play();
+        app.until("the profile is used", |r| uses(r) == (Some(profile.id), Some(other.clone())));
+        println!("switched {:.0} ms after the game opened", start.elapsed().as_secs_f32() * 1000.0);
+        let start = Instant::now();
+        process.kill().unwrap();
+        process.wait().unwrap();
+        app.until("back to normal", |r| uses(r) == before);
+        println!("back to normal {:.0} ms after it closed", start.elapsed().as_secs_f32() * 1000.0);
+    }
+
+    // Its headphones aren't there. Everything stays the way it is, without a word about it.
+    profile.monitor = Some(devices::KnownDevice { id: "gone".into(), name: "Headset nobody has".into() });
+    app.client.tell(Command::EditProfile(profile)).unwrap();
+    let mut process = play();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        let r = app.poll();
+        assert!(uses(&r) == before && r.notices.is_empty(), "{:#?} {:?}", r.status, r.notices);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    process.kill().unwrap();
+    process.wait().unwrap();
+}
+
 /// Does what Voicemod does when it closes, before Eternal Voice starts and then while it runs.
 #[test]
 #[ignore = "turns Voicemod's virtual microphone off and on"]
@@ -276,7 +338,7 @@ fn e2e_noise_reduction_and_the_gate_reach_the_virtual_microphone() {
 
     // What arrives has to be the microphone cleaned up as it would be here. The first second is left
     // out: the copy in the app had been listening before, this one starts from nothing.
-    settings.noise_reduction = true;
+    settings.noise.reduction = true;
     let (a, b) = record(&settings);
     let mut clean = a.clone();
     denoise::NoiseSuppressor::new().process(&mut clean);
@@ -297,9 +359,9 @@ fn e2e_noise_reduction_and_the_gate_reach_the_virtual_microphone() {
     }
 
     // A gate at 0 dB turns everything down that isn't at full scale.
-    settings.noise_reduction = false;
-    settings.noise_gate = true;
-    settings.gate_level = 0.0;
+    settings.noise.reduction = false;
+    settings.noise.gate = true;
+    settings.noise.gate_level = 0.0;
     let (a, b) = record(&settings);
     println!("gate at 0 dB: mic {:.1} dB, arrived {:.1} dB", db(rms(&a)), db(rms(&b)));
     if rms(&a) > 1e-4 {

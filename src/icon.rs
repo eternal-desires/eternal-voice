@@ -34,6 +34,9 @@ pub const STYLES: [Style; 11] = [
     style("Ember", [32.0, 35.0, 39.0], [255.0, 190.0, 38.0], Some([255.0, 190.0, 38.0])),
 ];
 
+/// The exe carries every style as an icon of its own. This is the number of the first one.
+pub const RESOURCE: usize = 101;
+
 /// The original icon. Straight RGBA, top row first.
 #[allow(dead_code)]
 pub fn render(size: usize, muted: bool) -> Vec<u8> {

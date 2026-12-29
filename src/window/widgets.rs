@@ -150,14 +150,30 @@ pub fn switch(ui: &mut Ui, look: &Look, on: &mut bool, label: &str, why: &str) -
         ui.painter().galley(pos2(rect.min.x, below), w, look.ink_soft);
     }
     let track = Rect::from_min_size(pos2(rect.max.x - 36.0, rect.min.y), vec2(36.0, 20.0));
-    let t = ui.ctx().animate_bool_with_time(r.id, *on, 0.1);
+    paint_switch(ui, look, &r, track, *on);
+    r.on_hover_cursor(CursorIcon::PointingHand).changed()
+}
+
+/// A switch on its own, for a row that already says what it's for.
+pub fn toggle(ui: &mut Ui, look: &Look, on: &mut bool, label: &str) -> bool {
+    let (rect, mut r) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
+    paint_switch(ui, look, &r, rect, *on);
+    r.on_hover_cursor(CursorIcon::PointingHand).changed()
+}
+
+fn paint_switch(ui: &Ui, look: &Look, r: &Response, track: Rect, on: bool) {
+    let t = ui.ctx().animate_bool_with_time(r.id, on, 0.1);
     let off = mix(look.well, look.ink_soft, if r.hovered() { 0.45 } else { 0.3 });
     ui.painter().rect_filled(track, 10.0, mix(off, look.accent, t));
     let knob = pos2(egui::lerp(track.min.x + 10.0..=track.max.x - 10.0, t), track.center().y);
     let face = if look.modern { mix(look.ink, look.on_accent, t) } else { look.casing };
     ui.painter().circle_filled(knob, 7.0, face);
-    focus_ring(ui, &r, track, look);
-    r.on_hover_cursor(CursorIcon::PointingHand).changed()
+    focus_ring(ui, r, track, look);
 }
 
 /// A row of choices where one is always picked.

@@ -14,10 +14,20 @@ fn main() {
     }
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
 
-    let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("app.ico");
-    std::fs::write(&path, ico(&[16, 20, 24, 32, 40, 48, 64, 128, 256])).unwrap();
-    winresource::WindowsResource::new()
-        .set_icon(path.to_str().unwrap())
+    let folder = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let save = |name: String, sizes: &[usize], style: usize| {
+        let path = folder.join(name);
+        std::fs::write(&path, ico(sizes, style)).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let mut resource = winresource::WindowsResource::new();
+    // The first one is what Windows shows for the exe. The others are for pins on the taskbar.
+    resource.set_icon(&save("app.ico".into(), &[16, 20, 24, 32, 40, 48, 64, 128, 256], 0));
+    for style in 0..icon::STYLES.len() {
+        let path = save(format!("style{style}.ico"), &[16, 20, 24, 32, 40, 48, 64], style);
+        resource.set_icon_with_id(&path, &(icon::RESOURCE + style).to_string());
+    }
+    resource
         .set("ProductName", "Eternal Voice")
         .set("FileDescription", "Eternal Voice")
         .set("CompanyName", "eternal-desires")
@@ -48,8 +58,8 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>"#;
 
 /// Packs the icon at several sizes into one .ico file.
-fn ico(sizes: &[usize]) -> Vec<u8> {
-    let images: Vec<Vec<u8>> = sizes.iter().map(|&s| bitmap(s)).collect();
+fn ico(sizes: &[usize], style: usize) -> Vec<u8> {
+    let images: Vec<Vec<u8>> = sizes.iter().map(|&s| bitmap(s, style)).collect();
     let mut out = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut offset = 6 + 16 * sizes.len();
     for (&size, image) in sizes.iter().zip(&images) {
@@ -64,8 +74,8 @@ fn ico(sizes: &[usize]) -> Vec<u8> {
 }
 
 /// A 32-bit DIB: BGRA, bottom row first, followed by an unused 1-bit mask.
-fn bitmap(size: usize) -> Vec<u8> {
-    let rgba = icon::render(size, false);
+fn bitmap(size: usize, style: usize) -> Vec<u8> {
+    let rgba = icon::render_style(size, false, style);
     let mut out = Vec::new();
     for v in [40, size as u32, size as u32 * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
         out.extend(v.to_le_bytes());

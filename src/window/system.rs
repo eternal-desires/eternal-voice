@@ -17,8 +17,36 @@ const SOUNDS: PCWSTR = w!(
     "*.mp3;*.wav;*.ogg;*.oga;*.opus;*.flac;*.m4a;*.aac;*.wma;*.aiff;*.aif;*.mp4;*.webm;*.mkv;*.mov"
 );
 
-/// Opens the file picker without blocking the window, and calls back if anything was chosen.
+/// Lets the user choose sounds, and calls back if anything was chosen.
 pub fn pick_sounds(done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+    let filters = [
+        COMDLG_FILTERSPEC { pszName: w!("Sounds and videos"), pszSpec: SOUNDS },
+        COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
+    ];
+    pick_files(w!("Add sounds"), filters, FOS_ALLOWMULTISELECT, done);
+}
+
+/// Lets the user choose one program, and calls back if they did.
+pub fn pick_program(done: impl FnOnce(PathBuf) + Send + 'static) {
+    let filters = [COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe") }];
+    pick_files(w!("Choose a program"), filters, FILEOPENDIALOGOPTIONS(0), |paths| {
+        if let Some(path) = paths.into_iter().next() {
+            done(path);
+        }
+    });
+}
+
+/// Opens the file picker without blocking the window, and calls back if anything was chosen.
+fn pick_files<const N: usize>(
+    title: PCWSTR,
+    filters: [COMDLG_FILTERSPEC; N],
+    options: FILEOPENDIALOGOPTIONS,
+    done: impl FnOnce(Vec<PathBuf>) + Send + 'static,
+) {
+    /// The texts are part of the program, so any thread may read them.
+    struct Texts<const N: usize>(PCWSTR, [COMDLG_FILTERSPEC; N]);
+    unsafe impl<const N: usize> Send for Texts<N> {}
+    let texts = Texts(title, filters);
     // The user just clicked in our window, so that's normally the one in front.
     let owner = unsafe {
         let front = GetForegroundWindow();
@@ -27,7 +55,9 @@ pub fn pick_sounds(done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
         if pid == std::process::id() { front.0 as isize } else { 0 }
     };
     let _ = std::thread::Builder::new().name("picker".into()).spawn(move || {
-        if let Ok(paths) = pick(owner)
+        let texts = texts;
+        let Texts(title, filters) = &texts;
+        if let Ok(paths) = pick(owner, *title, filters, options)
             && !paths.is_empty()
         {
             done(paths);
@@ -35,16 +65,18 @@ pub fn pick_sounds(done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
     });
 }
 
-fn pick(owner: isize) -> Result<Vec<PathBuf>> {
+fn pick(
+    owner: isize,
+    title: PCWSTR,
+    filters: &[COMDLG_FILTERSPEC],
+    options: FILEOPENDIALOGOPTIONS,
+) -> Result<Vec<PathBuf>> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
-        dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST)?;
-        dialog.SetTitle(w!("Add sounds"))?;
-        dialog.SetFileTypes(&[
-            COMDLG_FILTERSPEC { pszName: w!("Sounds and videos"), pszSpec: SOUNDS },
-            COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
-        ])?;
+        dialog.SetOptions(dialog.GetOptions()? | options | FOS_FILEMUSTEXIST)?;
+        dialog.SetTitle(title)?;
+        dialog.SetFileTypes(filters)?;
         let owner = HWND(owner as *mut _);
         dialog.Show((!owner.is_invalid()).then_some(owner))?;
         let items = dialog.GetResults()?;

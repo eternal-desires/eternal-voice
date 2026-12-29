@@ -242,23 +242,38 @@ fn active_pid(s: &IAudioSessionControl) -> Option<u32> {
 
 /// Looks for a process by its file name. If Windows won't say, assume that it's there.
 pub fn is_running(exe: &str) -> bool {
+    running(&[exe.to_lowercase()]).is_none_or(|found| !found.is_empty())
+}
+
+/// Which of these processes are running, by their file names in small letters. Nothing when Windows
+/// won't say.
+pub fn running(wanted: &[String]) -> Option<Vec<String>> {
     unsafe {
-        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return true };
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut found = false;
+        let mut found = vec![false; wanted.len()];
         let mut more = Process32FirstW(all, &mut p).is_ok();
-        while more && !found {
+        while more {
             let name = p.szExeFile.split(|&c| c == 0).next().unwrap_or_default();
-            found = String::from_utf16_lossy(name).eq_ignore_ascii_case(exe);
+            let name = String::from_utf16_lossy(name).to_lowercase();
+            for (found, _) in found.iter_mut().zip(wanted).filter(|(_, w)| **w == name) {
+                *found = true;
+            }
             more = Process32NextW(all, &mut p).is_ok();
         }
         let _ = CloseHandle(all);
-        found
+        Some(wanted.iter().zip(found).filter(|(_, f)| *f).map(|(w, _)| w.clone()).collect())
     }
 }
 
 /// "Discord" for Discord.exe, or nothing when Windows won't say.
 pub fn process_name(pid: u32) -> Option<String> {
+    let stem = process_path(pid)?.file_stem()?.to_string_lossy().into_owned();
+    let mut chars = stem.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect())
+}
+
+pub fn process_path(pid: u32) -> Option<std::path::PathBuf> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
@@ -266,10 +281,7 @@ pub fn process_name(pid: u32) -> Option<String> {
         let found = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
         let _ = CloseHandle(process);
         found.ok()?;
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        let stem = std::path::Path::new(&path).file_stem()?.to_string_lossy().into_owned();
-        let mut chars = stem.chars();
-        chars.next().map(|c| c.to_uppercase().chain(chars).collect())
+        Some(String::from_utf16_lossy(&buf[..len as usize]).into())
     }
 }
 
@@ -282,6 +294,9 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         assert!(is_running(&me.file_name().unwrap().to_string_lossy().to_uppercase()));
         assert!(!is_running("no such program.exe"));
+        let me = me.file_name().unwrap().to_string_lossy().to_lowercase();
+        let wanted = ["no such program.exe".into(), me.clone()];
+        assert_eq!(running(&wanted).unwrap(), [me]);
     }
 
     #[test]
