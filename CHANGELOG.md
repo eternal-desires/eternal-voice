@@ -1,6 +1,8 @@
 # Changes
 
-## Unreleased
+## 1.5.0
+
+Codename: Chameleon
 
 - App profiles: while an app that you choose is open, Eternal Voice uses the microphone, headphones and noise settings
   that you picked for it, and goes back to normal when the app closes. Devices are remembered by name, so a headset is
