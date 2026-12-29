@@ -6,6 +6,8 @@
   that you picked for it, and goes back to normal when the app closes. Devices are remembered by name, so a headset is
   found again after it was unplugged. While it isn't connected, everything stays normal.
 - Noise reduction has a strength, for when taking out all of the noise makes your voice sound thin.
+- The taskbar shows the icon that you chose. Installed copies always had the original one there, because Windows took it
+  from the Start menu.
 - After a damaged settings file made Eternal Voice start fresh, newly added sounds no longer overwrite the files of the
   old ones.
 

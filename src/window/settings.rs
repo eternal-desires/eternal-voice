@@ -192,7 +192,7 @@ impl Window {
         });
         section(ui, look, "App icon");
         self.icon_picker(ui, look);
-        caption(ui, look, "Shown in the taskbar, the tray and the app. The Start menu keeps the original.");
+        caption(ui, look, "Shown in the taskbar, the tray and the app. The Start menu, and a taskbar pin made from it, keep the original.");
     }
 
     /// The theme's own highlight colour, or one of the pad colours instead.

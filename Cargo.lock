@@ -828,6 +828,7 @@ version = "1.4.1"
 dependencies = [
  "denoise",
  "eframe",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "symphonia",
