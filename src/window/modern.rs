@@ -446,17 +446,21 @@ impl Window {
         let edge = Stroke::new(1.0, look.line);
         ui.painter().hline(area.min.x - 18.0..=area.max.x + 18.0, area.min.y, edge);
         let before = self.config.settings.clone();
+        let whose = self.profile_in_use().map(|p| format!(" This is for the profile {}, which is in use.", p.name));
+        let whose = whose.unwrap_or_default();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let s = &mut self.config.settings;
             let echo = "Hear your own voice in your headphones. Wear headphones, or it will echo.";
             pill_switch(ui, look, &mut s.hear_mic, "Hear myself", echo);
             divider(ui, look);
-            let noise = "Takes fans, hum and typing out of your microphone. Others hear you 30 ms later.";
-            pill_switch(ui, look, &mut s.noise_reduction, "Noise reduction", noise);
+            let mut noise = self.noise_in_use();
+            let tip = "Takes fans, hum and typing out of your microphone. Others hear you 30 ms later.";
+            pill_switch(ui, look, &mut noise.reduction, "Noise reduction", &format!("{tip}{whose}"));
             divider(ui, look);
-            let gate = "Silences your microphone while you aren't talking. Its level is under the volumes.";
-            pill_switch(ui, look, &mut s.noise_gate, "Noise gate", gate);
+            let tip = "Silences your microphone while you aren't talking. Its level is under the volumes.";
+            pill_switch(ui, look, &mut noise.gate, "Noise gate", &format!("{tip}{whose}"));
+            self.set_noise_in_use(noise);
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -545,6 +549,7 @@ impl Window {
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(18))
             .shadow(shadow);
+        let mut noise = self.noise_in_use();
         egui::Popup::from_toggle_button_response(button)
             .align(egui::RectAlign::TOP_END)
             .gap(10.0)
@@ -560,11 +565,17 @@ impl Window {
                 let level = if s.mic_muted { 0.0 } else { self.status.mic_level * gain(s.mic_volume) };
                 fader(ui, look, "Microphone volume", &mut s.mic_volume, Some(level));
                 caption(ui, look, info.mic.as_deref().unwrap_or("No microphone found"));
-                if s.noise_gate {
+                if noise.reduction {
                     ui.add_space(6.0);
-                    slider_label(ui, look, "Noise gate level", &format!("{:.0} dB", s.gate_level));
+                    slider_label(ui, look, "Noise reduction strength", &format!("{:.0}%", noise.strength));
+                    let strength = &mut noise.strength;
+                    slider(ui, look, "Noise reduction strength", strength, STRENGTH_LOWEST..=100.0, 100.0);
+                }
+                if noise.gate {
+                    ui.add_space(6.0);
+                    slider_label(ui, look, "Noise gate level", &format!("{:.0} dB", noise.gate_level));
                     let default = denoise::gate::DEFAULT_THRESHOLD_DB;
-                    slider(ui, look, "Noise gate level", &mut s.gate_level, GATE_LOWEST..=0.0, default);
+                    slider(ui, look, "Noise gate level", &mut noise.gate_level, GATE_LOWEST..=0.0, default);
                 }
                 ui.add_space(14.0);
                 heading(ui, look, icon::BOLT, "Soundboard");
@@ -575,6 +586,7 @@ impl Window {
                 fader(ui, look, "Sounds for you", &mut s.monitor_volume, None);
                 caption(ui, look, info.monitor.as_deref().unwrap_or("No headphones found"));
             });
+        self.set_noise_in_use(noise);
     }
 }
 

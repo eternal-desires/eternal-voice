@@ -1,8 +1,10 @@
 //! The background app's state. Keybinds, the tray and the window all act through here.
 
 use crate::audio::clip::{self, Cache};
+use crate::audio::devices::{Device, DeviceList, KnownDevice};
 use crate::audio::engine::{Engine, Selection};
 use crate::audio::mixer::{AtomicF32, Voice};
+use crate::audio::sessions;
 use crate::keys::{self, Bind, Key, KeyEvent};
 use crate::model::*;
 use crate::update;
@@ -54,6 +56,12 @@ struct State {
     update: Update,
     ready_in: f32,
     focus: u64,
+    /// The apps that have a profile, by their file names in small letters.
+    watched: Vec<String>,
+    /// Those of them that are open.
+    open: Vec<String>,
+    /// The profile in use.
+    profile: Option<u64>,
 }
 
 struct Live {
@@ -91,6 +99,9 @@ impl App {
                 update: Update::default(),
                 ready_in: 0.0,
                 focus: 0,
+                watched: vec![],
+                open: vec![],
+                profile: None,
             }),
             engine,
             dir,
@@ -114,7 +125,30 @@ impl App {
                 saver.save_now();
             }
         });
+        let follower = app.clone();
+        let _ = std::thread::Builder::new().name("profiles".into()).spawn(move || follower.follow_apps());
         Ok(app)
+    }
+
+    /// Notices when an app that has a profile opens or closes, and when devices come and go.
+    fn follow_apps(&self) {
+        let moved = &self.engine.shared.devices_moved;
+        // Windows only tells administrators about new processes, so everyone else has to look.
+        const LOOK_AGAIN: u32 = 2000;
+        let mut again = true;
+        loop {
+            let watched = self.lock().watched.clone();
+            let idle = watched.is_empty();
+            let open = if idle { Some(vec![]) } else { sessions::running(&watched) };
+            if let Some(open) = open {
+                let mut s = self.lock();
+                if again || s.open != open {
+                    s.open = open;
+                    self.apply_settings(&mut s);
+                }
+            }
+            again = moved.wait(if idle { u32::MAX } else { LOOK_AGAIN });
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -128,7 +162,8 @@ impl App {
     }
 
     pub fn save_now(&self) {
-        let config = self.lock().config.clone();
+        let mut config = self.lock().config.clone();
+        config.trash.retain(|t| !matches!(t, Trashed::Profile { .. }));
         if let Err(e) = store(&self.dir, &config) {
             crate::log!("can't save: {e}");
             self.notify(NoticeKind::Problem, format!("Couldn't save your changes: {e}"));
@@ -215,19 +250,44 @@ impl App {
     }
 
     fn apply_settings(&self, s: &mut State) {
-        let set = &s.config.settings;
         let shared = &self.engine.shared;
+        let mut watched: Vec<String> =
+            s.config.profiles.iter().filter(|p| p.on).map(|p| p.app.to_lowercase()).collect();
+        watched.sort();
+        watched.dedup();
+        if watched != s.watched {
+            s.watched = watched;
+            shared.devices_moved.set();
+        }
+        let set = &s.config.settings;
+        let devices = self.engine.info().devices;
+        let profile = in_use(&s.config.profiles, &s.open, &devices);
+        let (mut picked, mut noise) = (selection(set), set.noise);
+        if let Some(p) = profile {
+            let id = |known: &Option<KnownDevice>, all: &[Device]| Some(known.as_ref()?.find(all)?.id.clone());
+            picked.mic = id(&p.mic, &devices.inputs).or(picked.mic);
+            picked.monitor = id(&p.monitor, &devices.outputs).or(picked.monitor);
+            noise = p.noise;
+        }
+        if s.profile != profile.map(|p| p.id) {
+            s.profile = profile.map(|p| p.id);
+            match profile {
+                Some(p) => crate::log!("profile: using {:?} for {}", p.name, p.app),
+                None => crate::log!("profile: back to normal"),
+            }
+        }
         shared.mic_gain.set(gain(set.mic_volume));
         shared.out_gain.set(gain(set.out_volume));
         shared.monitor_gain.set(gain(set.monitor_volume));
         shared.mic_muted.store(set.mic_muted, Relaxed);
         shared.hear_mic.store(set.hear_mic, Relaxed);
-        shared.denoise.store(set.noise_reduction, Relaxed);
-        shared.gate.store(set.noise_gate, Relaxed);
-        shared.gate_db.set(set.gate_level.clamp(GATE_LOWEST, 0.0));
+        shared.denoise_strength.set(noise.strength);
+        shared.denoise.store(noise.reduction, Relaxed);
+        shared.gate_db.set(noise.gate_level.clamp(GATE_LOWEST, 0.0));
+        shared.gate.store(noise.gate, Relaxed);
         shared.always_on.store(set.always_on, Relaxed);
         shared.kick();
-        self.engine.select(selection(set));
+        self.engine.select(picked);
         for l in &s.live {
             if let Some(sound) = s.config.sound(l.voice.sound) {
                 l.voice.gain.set(sound_gain(set, sound));
@@ -333,6 +393,7 @@ impl App {
                 out_level: take(&shared.out_level),
                 playing: playing.map(|l| (l.voice.sound, l.voice.progress())).collect(),
                 learning: s.learning,
+                profile: s.profile,
                 importing: s.importing,
                 start_with_windows: s.start_with_windows,
                 update: s.update.clone(),
@@ -458,7 +519,27 @@ impl App {
                     b.sounds.insert(to, sound);
                 }
             }
+            Command::AddProfile { name, app } => {
+                let id = s.config.new_id();
+                let noise = s.config.settings.noise;
+                s.config.profiles.push(Profile { id, name, app, on: true, mic: None, monitor: None, noise });
+            }
+            Command::EditProfile(mut new) => {
+                new.noise.tidy();
+                let Some(old) = s.config.profiles.iter_mut().find(|p| p.id == new.id) else { return };
+                *old = new;
+            }
+            Command::DeleteProfile(id) => {
+                let Some(index) = s.config.profiles.iter().position(|p| p.id == id) else { return };
+                let profile = s.config.profiles.remove(index);
+                s.notice(NoticeKind::Deleted, format!("Deleted the profile {}", profile.name));
+                s.config.trash.push(Trashed::Profile { index, profile });
+            }
             Command::Undo => match s.config.trash.pop() {
+                Some(Trashed::Profile { index, profile }) => {
+                    let index = index.min(s.config.profiles.len());
+                    s.config.profiles.insert(index, profile);
+                }
                 Some(Trashed::Board { index, board }) => {
                     let index = index.min(s.config.boards.len());
                     s.config.active = board.id;
@@ -582,6 +663,17 @@ fn selection(s: &Settings) -> Selection {
     Selection { mic: s.mic.clone(), cable: s.cable.clone(), monitor: s.monitor.clone() }
 }
 
+/// The first profile whose app is open and whose devices are all connected. While one is missing,
+/// everything stays normal, and the profile takes over as soon as it's there.
+fn in_use<'a>(profiles: &'a [Profile], open: &[String], devices: &DeviceList) -> Option<&'a Profile> {
+    let there = |known: &Option<KnownDevice>, all| known.as_ref().is_none_or(|k| k.find(all).is_some());
+    profiles.iter().find(|p| {
+        p.on && open.contains(&p.app.to_lowercase())
+            && there(&p.mic, &devices.inputs)
+            && there(&p.monitor, &devices.outputs)
+    })
+}
+
 fn sound_gain(settings: &Settings, sound: &Sound) -> f32 {
     gain(sound.volume) * if settings.even_loudness { sound.level } else { 1.0 }
 }
@@ -607,7 +699,7 @@ fn expand(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 fn add_file(folder: &Path, id: u64, path: &Path) -> Result<Sound, String> {
     let scan = clip::scan(path)?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("audio").to_lowercase();
-    let file = format!("{id}.{ext}");
+    let file = free_name(folder, id, &ext);
     std::fs::copy(path, folder.join(&file)).map_err(|e| format!("Copying it failed: {e}"))?;
     let name = path.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ");
     Ok(Sound {
@@ -626,6 +718,14 @@ fn add_file(folder: &Path, id: u64, path: &Path) -> Result<Sound, String> {
         from: 0.0,
         to: 1.0,
     })
+}
+
+/// A file name that no other sound has. After the settings file was damaged, ids start over while the
+/// old sounds are still there, and those mustn't be overwritten.
+fn free_name(folder: &Path, id: u64, ext: &str) -> String {
+    let taken = |name: &String| folder.join(name).exists();
+    let others = (2..).map(|n| format!("{id}-{n}.{ext}"));
+    std::iter::once(format!("{id}.{ext}")).chain(others).find(|n| !taken(n)).expect("numbers don't run out")
 }
 
 fn load(dir: &Path) -> (Config, Option<String>) {
@@ -650,6 +750,7 @@ fn load(dir: &Path) -> (Config, Option<String>) {
         let gone = match t {
             Trashed::Sound { sound, .. } => vec![sound],
             Trashed::Board { board, .. } => board.sounds,
+            Trashed::Profile { .. } => vec![],
         };
         for s in gone {
             let _ = std::fs::remove_file(dir.join("sounds").join(s.file));
@@ -809,6 +910,149 @@ mod tests {
         let (config, problem) = load(&dir);
         assert_eq!(config, Config::default());
         assert!(problem.is_some() && dir.join("config.damaged.json").exists());
+    }
+
+    #[test]
+    fn sounds_outlive_the_file_they_came_from() {
+        let (app, dir) = app("copies");
+        let id = add(&app, &dir, "horn", 0.1);
+        let original = dir.join("horn.wav");
+        let sample = std::fs::read(&original).unwrap();
+        std::fs::remove_file(&original).unwrap();
+        let file = app.lock().config.sound(id).unwrap().file.clone();
+        assert_eq!(std::fs::read(dir.join("sounds").join(&file)).unwrap(), sample);
+
+        // Ids start over when the settings are lost. The sounds from before have to survive that.
+        std::fs::write(dir.join("sounds").join("70.wav"), "an older sound").unwrap();
+        app.lock().config.next_id = 70;
+        let new = add(&app, &dir, "drum", 0.1);
+        assert_eq!((new, app.lock().config.sound(new).unwrap().file.as_str()), (70, "70-2.wav"));
+        assert_eq!(std::fs::read(dir.join("sounds").join("70.wav")).unwrap(), b"an older sound");
+    }
+
+    fn profile(id: u64, app: &str, mic: Option<&str>, monitor: Option<&str>) -> Profile {
+        let known = |name: &str| KnownDevice { id: format!("old {name}"), name: name.into() };
+        let noise = Noise { reduction: true, strength: 60.0, ..Default::default() };
+        let (name, app) = ("Game".into(), app.into());
+        Profile { id, name, app, on: true, mic: mic.map(known), monitor: monitor.map(known), noise }
+    }
+
+    #[test]
+    fn a_profile_needs_its_app_and_all_its_devices() {
+        let device = |name: &str| Device { id: name.into(), name: name.into(), adapter: String::new() };
+        let desk = DeviceList { inputs: vec![device("desk mic")], outputs: vec![device("desk")], ..Default::default() };
+        let mut vr = desk.clone();
+        vr.inputs.push(device("vr mic"));
+        let half = vr.clone();
+        vr.outputs.push(device("vr"));
+
+        let mut all = vec![profile(1, "VR.exe", Some("vr mic"), Some("vr")), profile(2, "game.exe", None, None)];
+        let used = |all: &[Profile], open: &[&str], devices| {
+            let open: Vec<String> = open.iter().map(|o| o.to_string()).collect();
+            in_use(all, &open, devices).map(|p| p.id)
+        };
+        assert_eq!(used(&all, &[], &vr), None);
+        assert_eq!(used(&all, &["vr.exe"], &vr), Some(1));
+        assert_eq!(used(&all, &["vr.exe"], &half), None, "its headphones are missing");
+        assert_eq!(used(&all, &["vr.exe"], &desk), None);
+        assert_eq!(used(&all, &["game.exe"], &desk), Some(2), "it doesn't ask for any device");
+        assert_eq!(used(&all, &["game.exe", "vr.exe"], &vr), Some(1), "the first one wins");
+        assert_eq!(used(&all, &["game.exe", "vr.exe"], &desk), Some(2));
+        all[0].on = false;
+        assert_eq!(used(&all, &["vr.exe"], &vr), None);
+    }
+
+    /// Follows this very process, which is certainly open.
+    #[test]
+    fn a_profile_changes_the_noise_settings_until_its_app_is_gone() {
+        let (app, _) = app("profiles");
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_uppercase();
+        let shared = &app.engine.shared;
+        let now = || (shared.denoise.load(Relaxed), shared.denoise_strength.get());
+        let until = |what: &str, ready: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !ready() {
+                assert!(start.elapsed() < Duration::from_secs(10), "never happened: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(now(), (false, 100.0));
+
+        app.run(Command::AddProfile { name: "Tests".into(), app: me });
+        let mut p = app.lock().config.profiles[0].clone();
+        p.noise = Noise { reduction: true, strength: 60.0, ..p.noise };
+        app.run(Command::EditProfile(p.clone()));
+        until("the profile takes over", &|| now() == (true, 60.0));
+        assert_eq!(app.lock().profile, Some(p.id));
+        assert!(!app.lock().config.settings.noise.reduction, "the normal settings stay as they are");
+
+        // Its headset isn't plugged in, so nothing changes, and nobody is told about it.
+        p.mic = Some(KnownDevice { id: "gone".into(), name: "Headset that nobody has".into() });
+        app.run(Command::EditProfile(p.clone()));
+        assert_eq!((now(), app.lock().profile), ((false, 100.0), None));
+        assert!(app.lock().notices.is_empty());
+
+        p.mic = None;
+        app.run(Command::EditProfile(p.clone()));
+        assert_eq!(now(), (true, 60.0));
+        p.app = "no such program.exe".into();
+        app.run(Command::EditProfile(p));
+        until("back to normal", &|| now() == (false, 100.0) && app.lock().profile.is_none());
+    }
+
+    #[test]
+    fn a_profile_picks_its_headset_up_again_after_it_was_unplugged() {
+        let (app, _) = app("replug");
+        // The real list has to be in first, or it would replace the pretended one.
+        let start = std::time::Instant::now();
+        while app.engine.info().devices == DeviceList::default() && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Muted, so that nothing tries to open the pretended microphone.
+        app.change_settings(|s| (s.mic, s.mic_muted) = (Some("desk".into()), true));
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase();
+        let mut p = profile(0, &me, Some("Headset (Index)"), None);
+        app.run(Command::AddProfile { name: p.name.clone(), app: me });
+        p.id = app.lock().config.profiles[0].id;
+        app.run(Command::EditProfile(p.clone()));
+
+        let without = app.engine.info().devices;
+        let with = |id: &str, name: &str| {
+            let mut all = without.clone();
+            all.inputs.push(Device { id: id.into(), name: name.into(), adapter: "Index".into() });
+            all
+        };
+        let settle = |devices: DeviceList, want: (Option<u64>, &str)| {
+            let start = std::time::Instant::now();
+            app.engine.pretend(devices.clone());
+            loop {
+                let used = app.lock().profile;
+                let mic = app.engine.pretend(devices.clone()).mic;
+                if (used, mic.as_deref()) == (want.0, Some(want.1)) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "{used:?} {mic:?} instead of {want:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        settle(without.clone(), (None, "desk"));
+        settle(with("port 1", "Headset (Index)"), (Some(p.id), "port 1"));
+        settle(without.clone(), (None, "desk"));
+        settle(with("port 2", "Headset (2- Index)"), (Some(p.id), "port 2"));
+        assert!(app.lock().notices.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_profile_can_be_undone_but_never_reaches_the_file() {
+        let (app, dir) = app("profile-undo");
+        app.run(Command::AddProfile { name: "Game".into(), app: "game.exe".into() });
+        let p = app.lock().config.profiles[0].clone();
+        app.run(Command::DeleteProfile(p.id));
+        app.save_now();
+        let saved = std::fs::read_to_string(dir.join("config.json")).unwrap();
+        assert!(!saved.contains("game.exe"), "{saved}");
+        app.run(Command::Undo);
+        assert_eq!(app.lock().config.profiles, [p]);
     }
 
     #[test]

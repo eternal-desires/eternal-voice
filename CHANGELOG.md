@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased
+
+- App profiles: while an app that you choose is open, Eternal Voice uses the microphone, headphones and noise settings
+  that you picked for it, and goes back to normal when the app closes. Devices are remembered by name, so a headset is
+  found again after it was unplugged. While it isn't connected, everything stays normal.
+- Noise reduction has a strength, for when taking out all of the noise makes your voice sound thin.
+- After a damaged settings file made Eternal Voice start fresh, newly added sounds no longer overwrite the files of the
+  old ones.
+
 ## 1.4.1
 
 - In the modern layout, a board's new name is kept when you click a colour, Settings or a sound right after typing it.

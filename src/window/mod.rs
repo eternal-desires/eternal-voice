@@ -7,6 +7,8 @@ mod link;
 mod look;
 mod modern;
 mod pads;
+mod profiles;
+mod programs;
 mod settings;
 mod strip;
 mod system;
@@ -48,6 +50,12 @@ pub struct Window {
     prefs: Prefs,
     /// The board whose tab was last scrolled into view.
     tabs_shown: Option<u64>,
+    /// The profile whose settings are unfolded.
+    profile_shown: Option<u64>,
+    /// The profile being renamed, and what's been typed so far.
+    profile_name: Option<(u64, String)>,
+    /// The programs that were open when a menu asked for them.
+    programs: Vec<programs::Program>,
     /// A click this frame landed on something that sets a keybind.
     learn_touched: bool,
     logo: Option<egui::TextureHandle>,
@@ -151,6 +159,9 @@ pub fn run() {
                 held: None,
                 prefs: g,
                 tabs_shown: None,
+                profile_shown: None,
+                profile_name: None,
+                programs: vec![],
                 learn_touched: false,
                 logo: None,
                 icon_styles: vec![],
@@ -199,7 +210,12 @@ impl eframe::App for Window {
         }
         if let Some(config) = news.config {
             let (theme, icon, accent) = (self.config.settings.theme, self.config.settings.icon, self.config.settings.accent);
-            self.config = config;
+            let old = std::mem::replace(&mut self.config, config);
+            // One that was just added opens, so that it can be set up right away.
+            let known = |id| old.profiles.iter().any(|p| p.id == id);
+            if let Some(new) = self.config.profiles.iter().find(|p| !known(p.id)) {
+                self.profile_shown = Some(new.id);
+            }
             if self.config.settings.theme != theme || self.config.settings.accent != accent {
                 self.restyle(ctx);
             }

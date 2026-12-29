@@ -28,6 +28,47 @@ pub struct DeviceList {
     pub default_output: Option<String>,
 }
 
+/// A device that's remembered while it isn't connected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownDevice {
+    pub id: String,
+    pub name: String,
+}
+
+impl KnownDevice {
+    /// Finds it among the connected devices. Windows can give it a new id when it's plugged in
+    /// again, so its name counts as well.
+    pub fn find<'a>(&self, devices: &'a [Device]) -> Option<&'a Device> {
+        let same_id = devices.iter().find(|d| d.id == self.id);
+        same_id.or_else(|| devices.iter().find(|d| d.name == self.name)).or_else(|| {
+            let bare = without_numbers(&self.name);
+            let mut alike = devices.iter().filter(|d| without_numbers(&d.name) == bare);
+            // With two of the same kind, there's no telling which one was meant.
+            alike.next().filter(|_| alike.next().is_none())
+        })
+    }
+}
+
+impl From<&Device> for KnownDevice {
+    fn from(d: &Device) -> Self {
+        Self { id: d.id.clone(), name: d.name.clone() }
+    }
+}
+
+/// Takes out the numbers that depend on where a device is plugged in. Windows turns "Headset (Index)"
+/// into "Headset (2- Index)" on another USB port, and AMD's driver counts screens: "3 - Index HMD".
+fn without_numbers(name: &str) -> String {
+    let strip = |s: &str, mark: &str| {
+        let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
+        rest.strip_prefix(mark).filter(|_| rest.len() < s.len()).unwrap_or(s).to_string()
+    };
+    let name = strip(name, " - ");
+    match name.split_once('(') {
+        Some((what, adapter)) => format!("{what}({}", strip(adapter, "- ")),
+        None => name,
+    }
+}
+
 /// Adapters that loop their output back as a microphone, best choice first.
 const CABLES: &[&str] = &[
     "VB-Audio Virtual Cable",
@@ -442,6 +483,36 @@ mod tests {
         assert!(on.asleep(&off, Some("vb")).is_empty());
         let woken: Vec<&str> = on.asleep(&off, None).iter().map(|d| d.id.as_str()).collect();
         assert_eq!(woken, ["vm-line", "vm-mic"]);
+    }
+
+    #[test]
+    fn finds_a_device_again_after_it_was_plugged_in_elsewhere() {
+        let known = |id: &str, name: &str| KnownDevice { id: id.into(), name: name.into() };
+        let find = |k: KnownDevice, all: &[Device]| k.find(all).map(|d| d.id.clone());
+        let all = [
+            dev("a", "Headset (2- Index)", "2- Index"),
+            dev("b", "3 - Index HMD (AMD Audio)", "AMD Audio"),
+            dev("c", "Speakers (Realtek)", "Realtek"),
+        ];
+        // The id wins, even after the user renamed it.
+        assert_eq!(find(known("c", "Headset (2- Index)"), &all).unwrap(), "c");
+        assert_eq!(find(known("old", "Speakers (Realtek)"), &all).unwrap(), "c");
+        assert_eq!(find(known("old", "Headset (Index)"), &all).unwrap(), "a");
+        assert_eq!(find(known("old", "Headset (5- Index)"), &all).unwrap(), "a");
+        assert_eq!(find(known("old", "1 - Index HMD (AMD Audio)"), &all).unwrap(), "b");
+        assert_eq!(find(known("old", "Headset (Quest)"), &all), None);
+        assert_eq!(find(known("old", "Speakers (Realtek)"), &[]), None);
+        // Two of the same kind: only the exact name will do.
+        let twins = [dev("x", "Mic (2- Blue)", "2- Blue"), dev("y", "Mic (3- Blue)", "3- Blue")];
+        assert_eq!(find(known("old", "Mic (3- Blue)"), &twins).unwrap(), "y");
+        assert_eq!(find(known("old", "Mic (Blue)"), &twins), None);
+    }
+
+    #[test]
+    fn leaves_numbers_that_belong_to_the_name() {
+        for name in ["Speakers (7.1 Surround)", "1080 Mic (4K Capture)", "- odd (- odd)", "", "(", "12"] {
+            assert_eq!(without_numbers(name), name);
+        }
     }
 
     #[test]

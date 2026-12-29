@@ -1,5 +1,6 @@
 //! Everything Eternal Voice remembers, and the messages the window and the background app exchange.
 
+use crate::audio::devices::KnownDevice;
 use crate::audio::engine::Info;
 use crate::keys::Bind;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ pub struct Config {
     pub boards: Vec<Board>,
     pub active: u64,
     pub settings: Settings,
+    pub profiles: Vec<Profile>,
     /// Deleted things, kept until the next start so that deleting can be undone.
     pub trash: Vec<Trashed>,
     pub next_id: u64,
@@ -108,11 +110,8 @@ pub struct Settings {
     /// How loud sounds are in the user's own headphones.
     pub monitor_volume: f32,
     pub mic_muted: bool,
-    /// Takes background noise out of the microphone.
-    pub noise_reduction: bool,
-    /// Silences the microphone below `gate_level` dB.
-    pub noise_gate: bool,
-    pub gate_level: f32,
+    #[serde(flatten)]
+    pub noise: Noise,
     pub hear_mic: bool,
     pub always_on: bool,
     pub even_loudness: bool,
@@ -140,9 +139,7 @@ impl Default for Settings {
             out_volume: 1.0,
             monitor_volume: 0.7,
             mic_muted: false,
-            noise_reduction: false,
-            noise_gate: false,
-            gate_level: denoise::gate::DEFAULT_THRESHOLD_DB,
+            noise: Noise::default(),
             hear_mic: false,
             always_on: false,
             even_loudness: true,
@@ -158,10 +155,63 @@ impl Default for Settings {
     }
 }
 
+/// What happens to noise in the microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Noise {
+    /// Takes background noise out of the microphone.
+    #[serde(rename = "noise_reduction")]
+    pub reduction: bool,
+    /// How much of it to take out, in percent.
+    #[serde(rename = "noise_strength")]
+    pub strength: f32,
+    /// Silences the microphone below `gate_level` dB.
+    #[serde(rename = "noise_gate")]
+    pub gate: bool,
+    pub gate_level: f32,
+}
+
+impl Default for Noise {
+    fn default() -> Self {
+        Self { reduction: false, strength: 100.0, gate: false, gate_level: denoise::gate::DEFAULT_THRESHOLD_DB }
+    }
+}
+
+impl Noise {
+    pub fn tidy(&mut self) {
+        self.strength = self.strength.clamp(STRENGTH_LOWEST, 100.0);
+        self.gate_level = self.gate_level.clamp(GATE_LOWEST, 0.0);
+    }
+}
+
+/// What takes the place of the normal devices and noise settings while an app is open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: u64,
+    pub name: String,
+    /// The app's file name, such as "game.exe".
+    pub app: String,
+    #[serde(default = "yes")]
+    pub on: bool,
+    /// `None` keeps the normal one.
+    #[serde(default)]
+    pub mic: Option<KnownDevice>,
+    #[serde(default)]
+    pub monitor: Option<KnownDevice>,
+    #[serde(flatten)]
+    pub noise: Noise,
+}
+
+fn yes() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Trashed {
     Sound { board: u64, index: usize, sound: Sound },
     Board { index: usize, board: Board },
+    /// Stays out of the file, because a version from before profiles couldn't read it any more.
+    Profile { index: usize, profile: Profile },
 }
 
 impl Default for Config {
@@ -171,6 +221,7 @@ impl Default for Config {
             boards: vec![board],
             active: 1,
             settings: Settings::default(),
+            profiles: vec![],
             trash: vec![],
             next_id: 2,
         }
@@ -208,9 +259,14 @@ impl Config {
             self.active = self.boards[0].id;
         }
         let used = self.boards.iter().flat_map(|b| b.sounds.iter().map(|s| s.id).chain([b.id]));
+        let used = used.chain(self.profiles.iter().map(|p| p.id));
         self.next_id = self.next_id.max(used.max().unwrap_or(0) + 1);
         for s in self.boards.iter_mut().flat_map(|b| &mut b.sounds) {
             s.tidy();
+        }
+        self.settings.noise.tidy();
+        for p in &mut self.profiles {
+            p.noise.tidy();
         }
     }
 }
@@ -229,10 +285,13 @@ impl Sound {
 
 pub const MAX_VOLUME: f32 = 1.5;
 
-/// Ears judge loudness in ratios, so a squared slider feels even from end to end.
 /// The lowest noise gate level that can be set, in dB.
 pub const GATE_LOWEST: f32 = -60.0;
 
+/// The lowest noise reduction strength that can be set, in percent.
+pub const STRENGTH_LOWEST: f32 = 10.0;
+
+/// Ears judge loudness in ratios, so a squared slider feels even from end to end.
 pub fn gain(volume: f32) -> f32 {
     volume * volume
 }
@@ -263,6 +322,10 @@ pub enum Command {
     EditSound(Sound),
     DeleteSound(u64),
     MoveSound { id: u64, board: u64, to: usize },
+    /// Makes a profile for the app with this file name.
+    AddProfile { name: String, app: String },
+    EditProfile(Profile),
+    DeleteProfile(u64),
     Undo,
     Settings(Settings),
     Learn(BindTarget),
@@ -305,6 +368,8 @@ pub struct Status {
     /// Sounds playing now, with how far along each one is.
     pub playing: Vec<(u64, f32)>,
     pub learning: Option<BindTarget>,
+    /// The profile that's in use now.
+    pub profile: Option<u64>,
     /// Files still being added.
     pub importing: usize,
     pub start_with_windows: bool,
@@ -370,5 +435,19 @@ mod tests {
         assert_eq!((c.active, c.next_id), (40, 78));
         let s = c.sound(77).unwrap();
         assert!(s.volume == MAX_VOLUME && s.from < s.to);
+    }
+
+    #[test]
+    fn noise_settings_from_before_profiles_still_count() {
+        let c: Config = serde_json::from_str(
+            r#"{"settings":{"mic":"usb","noise_reduction":true,"noise_gate":true,"gate_level":-32.0,"icon":3}}"#,
+        )
+        .unwrap();
+        let noise = Noise { reduction: true, strength: 100.0, gate: true, gate_level: -32.0 };
+        assert_eq!((c.settings.noise, c.settings.icon, c.profiles.len()), (noise, 3, 0));
+        // And they go back into the file under the names that older versions know.
+        let saved = serde_json::to_value(&c).unwrap();
+        assert_eq!(saved["settings"]["noise_reduction"], true);
+        assert_eq!(saved["settings"]["gate_level"], -32.0);
     }
 }
