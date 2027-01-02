@@ -22,30 +22,32 @@ impl Window {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(if look.modern { 640.0 } else { 520.0 });
             self.group(ui, look, icon::VOLUME, "Sound devices", Self::devices);
-            self.group(ui, look, "\u{ECAA}", "App profiles", Self::profiles);
-            self.group(ui, look, "\u{E765}", "Keybinds", Self::keybinds);
-            self.group(ui, look, "\u{E7E8}", "Starting up", |this, ui, look| {
+            self.group(ui, look, icon::APPS, "App profiles", Self::profiles);
+            self.group(ui, look, icon::KEYBOARD, "Keybinds", Self::keybinds);
+            self.group(ui, look, icon::POWER, "Starting up", |this, ui, look| {
                 ui.add_space(6.0);
                 let mut on = this.status.start_with_windows;
                 let took = format!("It was ready {:.0} ms after it launched this time.", this.status.ready_in);
-                if switch(ui, look, &mut on, "Start with Windows", &took) {
+                if switch(ui, look, &mut on, if cfg!(windows) { "Start with Windows" } else { "Start when you sign in" }, &took) {
                     this.status.start_with_windows = on;
                     this.link.send(Command::StartWithWindows(on));
                 }
             });
-            self.group(ui, look, "\u{E895}", "Updates", |this, ui, look| {
+            self.group(ui, look, icon::UPDATE, "Updates", |this, ui, look| {
                 ui.add_space(6.0);
-                switch(
-                    ui,
-                    look,
-                    &mut this.config.settings.auto_update,
-                    "Update automatically",
-                    "Looks for a new version on GitHub once a day and installs it when no app is listening to you.",
-                );
-                ui.add_space(8.0);
+                if cfg!(windows) {
+                    switch(
+                        ui,
+                        look,
+                        &mut this.config.settings.auto_update,
+                        "Update automatically",
+                        "Looks for a new version on GitHub once a day and installs it when no app is listening to you.",
+                    );
+                    ui.add_space(8.0);
+                }
                 this.updates(ui, look);
             });
-            self.group(ui, look, "\u{E790}", "Appearance", Self::appearance);
+            self.group(ui, look, icon::COLORS, "Appearance", Self::appearance);
             ui.add_space(24.0);
         });
         if self.config.settings != before {
@@ -106,6 +108,9 @@ impl Window {
         outputs.sort_by_key(|d| !d.is_cable());
         pick(ui, "cable", &mut s.cable, &outputs, info.cable.as_deref());
         caption(ui, look, "Eternal Voice plays your voice and sounds into this. Other apps record from its other end.");
+        #[cfg(target_os = "linux")]
+        caption(ui, look, "Eternal Voice makes its own while it runs, so there's nothing to install.");
+        #[cfg(windows)]
         if info.cable.as_ref().is_some_and(|name| name.contains("VB-Audio")) {
             let text = RichText::new("VB-CABLE by VB-Audio is donationware. Support it at www.vb-cable.com").font(regular(12.5));
             if ui.link(text).clicked() {
@@ -162,13 +167,24 @@ impl Window {
         self.bind_button(ui, look, BindTarget::StopAll, stop_all);
         section(ui, look, "Mute your microphone");
         self.bind_button(ui, look, BindTarget::MuteMic, mute_mic);
+        #[cfg(windows)]
         caption(ui, look, "Keybinds can't reach a game that runs as administrator unless Eternal Voice does too.");
+        #[cfg(target_os = "linux")]
+        if self.status.keys == Keys::Desktop {
+            caption(
+                ui,
+                look,
+                "Your desktop asks you about each new keybind, and then keeps those keys from all other apps. \
+                 To share them instead, and to use mouse buttons and the number pad, add yourself to the group \
+                 \"input\" and sign in again. Every program you run could read the keyboard then.",
+            );
+        }
     }
 
     fn appearance(&mut self, ui: &mut Ui, look: &Look) {
         section(ui, look, "Colors");
         let options =
-            [(Theme::System, "Match Windows"), (Theme::Light, "Light"), (Theme::Dark, "Dark"), (Theme::Oled, "OLED")];
+            [(Theme::System, if cfg!(windows) { "Match Windows" } else { "Match the system" }), (Theme::Light, "Light"), (Theme::Dark, "Dark"), (Theme::Oled, "OLED")];
         if choice(ui, look, &mut self.config.settings.theme, &options) {
             self.restyle(ui.ctx());
         }
@@ -192,7 +208,11 @@ impl Window {
         });
         section(ui, look, "App icon");
         self.icon_picker(ui, look);
-        caption(ui, look, "Shown in the taskbar, the tray and the app. The Start menu, and a taskbar pin made from it, keep the original.");
+        caption(ui, look, if cfg!(windows) {
+            "Shown in the taskbar, the tray and the app. The Start menu, and a taskbar pin made from it, keep the original."
+        } else {
+            "Shown in the app, the tray, the taskbar and the list of apps. The last two can take ten seconds to follow."
+        });
     }
 
     /// The theme's own highlight colour, or one of the pad colours instead.
@@ -321,7 +341,10 @@ impl Window {
                     if button(None, "What's new", Kind::Plain).show(ui, look).clicked() {
                         super::system::open_url(crate::update::PAGE);
                     }
-                } else if button(None, "Check for updates", Kind::Plain).show(ui, look).clicked() {
+                } else if button(None, if cfg!(windows) { "Check for updates" } else { "See the newest version" }, Kind::Plain)
+                    .show(ui, look)
+                    .clicked()
+                {
                     self.link.send(Command::CheckForUpdates);
                 }
             });

@@ -424,7 +424,11 @@ impl Window {
                     for line in [
                         "Click a sound to play it. Its settings open here.",
                         "Drag sounds to reorder them, or onto another tab to move them.",
-                        "Drop files on the window to add them to this board.",
+                        if super::system::takes_files() {
+                            "Drop files on the window to add them to this board."
+                        } else {
+                            "Choose several files at once to add them all to this board."
+                        },
                     ] {
                         caption(ui, look, line);
                     }
@@ -669,7 +673,7 @@ fn tab(ui: &mut Ui, look: &Look, board: &Board, index: usize, selected: bool, re
             Dragged::Board(id) => Command::MoveBoard { id, to: index },
         });
     }
-    // The tip names the keybind, which asks Windows for the key's name, so it's made only when shown.
+    // The tip names the keybind, which looks up the key's name, so it's made only when shown.
     let r = r.on_hover_ui(|ui| {
         let n = board.sounds.len();
         let mut tip = format!("{n} sound{}", if n == 1 { "" } else { "s" });

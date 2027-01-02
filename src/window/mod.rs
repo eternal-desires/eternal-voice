@@ -3,15 +3,21 @@
 #[cfg(feature = "drive")]
 mod drive;
 mod editor;
+#[cfg(target_os = "linux")]
+#[path = "linux/learn.rs"]
+mod learn;
 mod link;
 mod look;
 mod modern;
 mod pads;
 mod profiles;
+#[cfg_attr(target_os = "linux", path = "linux/programs.rs")]
 mod programs;
 mod settings;
 mod strip;
+#[cfg_attr(target_os = "linux", path = "linux/system.rs")]
 mod system;
+#[cfg(windows)]
 mod taskbar;
 mod tiles;
 mod widgets;
@@ -24,12 +30,16 @@ use eframe::egui::{
 };
 use link::Link;
 use look::*;
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::{Duration, Instant};
 use widgets::*;
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
-pub use system::{Dialog, ask, busy, message, open_url, tell};
+#[cfg(windows)]
+pub use system::{Dialog, ask, busy, tell};
+pub use system::{message, open_url};
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -67,6 +77,7 @@ pub struct Window {
     /// The taskbar still shows another icon style than the one chosen.
     icon_pending: bool,
     /// This window, as Windows knows it.
+    #[cfg(windows)]
     handle: Option<HWND>,
 }
 
@@ -134,13 +145,17 @@ fn geometry_file() -> std::path::PathBuf {
 pub fn run() {
     let g = Prefs::load().unwrap_or_default();
     let icon = icon_data(g.icon);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Eternal Voice")
+        .with_inner_size([g.width, g.height])
+        .with_min_inner_size([880.0, 560.0])
+        .with_maximized(g.maximized)
+        .with_icon(std::sync::Arc::new(icon));
+    // This is how the desktop knows which of its apps the window belongs to.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id(crate::install::APP_ID);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Eternal Voice")
-            .with_inner_size([g.width, g.height])
-            .with_min_inner_size([880.0, 560.0])
-            .with_maximized(g.maximized)
-            .with_icon(std::sync::Arc::new(icon)),
+        viewport,
         centered: true,
         ..Default::default()
     };
@@ -171,6 +186,7 @@ pub fn run() {
                 logo: None,
                 icon_styles: vec![],
                 icon_pending: false,
+                #[cfg(windows)]
                 handle: match cc.window_handle().map(|h| h.as_raw()) {
                     Ok(RawWindowHandle::Win32(h)) => Some(HWND(h.hwnd.get() as *mut _)),
                     _ => None,
@@ -178,6 +194,7 @@ pub fn run() {
             };
             window.restyle(&cc.egui_ctx);
             // The one that the window was just made with.
+            #[cfg(windows)]
             window.identify(window.prefs.icon);
             window.show_icon();
             Ok(Box::new(window))
@@ -202,6 +219,12 @@ impl eframe::App for Window {
         let _ = ctx;
         // A key that's being bound shouldn't also press whatever button has focus.
         if self.status.learning.is_some() {
+            #[cfg(target_os = "linux")]
+            if self.status.keys != Keys::Direct {
+                for bind in input.events.iter().filter_map(learn::pressed) {
+                    self.link.send(Command::Learned(bind));
+                }
+            }
             input.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
         }
     }
@@ -213,6 +236,7 @@ impl eframe::App for Window {
         });
         if closing {
             self.remember_size(ctx);
+            #[cfg(windows)]
             let _ = self.handle.map(taskbar::forget);
         }
         // A text box keeps its cursor when the user switches to a game, where keybinds must work.
@@ -241,7 +265,13 @@ impl eframe::App for Window {
         if let Some(status) = news.status {
             self.status = status;
         }
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.icon_pending) {
+            let icon = std::sync::Arc::new(icon_data(self.config.settings.icon));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon)));
+        }
         // eframe gives the window its first icon once it's active, so ours has to come after that.
+        #[cfg(windows)]
         if self.icon_pending && focused && system::set_window_icon(self.config.settings.icon as usize) {
             self.icon_pending = false;
             self.identify(self.config.settings.icon);
@@ -250,6 +280,12 @@ impl eframe::App for Window {
             self.focus = self.status.focus;
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // Linux desktops may only point out the window instead of bringing it forward.
+            #[cfg(target_os = "linux")]
+            {
+                let notice = egui::UserAttentionType::Informational;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(notice));
+            }
         }
         for n in news.notices {
             // Undo always brings back the latest thing deleted, so only offer it once.
@@ -365,6 +401,7 @@ impl Window {
     }
 
     /// Has the taskbar show the icon that the window has now, which is this style.
+    #[cfg(windows)]
     fn identify(&self, style: u8) {
         let _ = self.handle.map(|h| taskbar::identify(h, style as usize));
     }
@@ -557,10 +594,21 @@ impl Window {
         // Some of them come with a button for installing VB-CABLE.
         let mut rows: Vec<(String, bool)> = Vec::new();
         if info.cable.is_none() && !info.devices.outputs.is_empty() {
-            rows.push((
-                "Eternal Voice needs a virtual microphone before other apps can hear it. It comes with VB-CABLE by VB-Audio, which is donationware.".into(),
-                true,
-            ));
+            let (text, install) = if cfg!(windows) {
+                ("Eternal Voice needs a virtual microphone before other apps can hear it. It comes with VB-CABLE by VB-Audio, which is donationware.", true)
+            } else {
+                ("Other apps can't hear Eternal Voice, because your sound server didn't make a virtual microphone. It works with PipeWire and PulseAudio.", false)
+            };
+            rows.push((text.into(), install));
+        }
+        #[cfg(target_os = "linux")]
+        if self.status.keys == Keys::Missing && self.config.settings.binds_on {
+            let text = if crate::install::is_known() {
+                "Keybinds don't work, because your desktop can't pass them on. Eternal Voice can read the keyboard itself once you add yourself to the group \"input\" and sign in again."
+            } else {
+                "Keybinds don't work until Eternal Voice is among your apps. To put it there, run it from a terminal with the word \"install\"."
+            };
+            rows.push((text.into(), false));
         }
         if !info.rivals.is_empty() {
             let (who, verb) = (list(&info.rivals), if info.rivals.len() == 1 { "is" } else { "are" });
@@ -601,6 +649,7 @@ impl Window {
                             button(None, "Install VB-CABLE", Kind::Main).width(spot.width()).show(ui, look).clicked()
                         });
                         if open.inner {
+                            #[cfg(windows)]
                             crate::cable::offer_in_background();
                         }
                     }

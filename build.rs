@@ -6,6 +6,10 @@ mod icon;
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
+    // Only a Windows exe can carry any of this.
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
 
     // These are only needed for rare file formats and for updates, so don't let them slow down
     // every start.

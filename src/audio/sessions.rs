@@ -1,9 +1,9 @@
 //! Finds out which apps are using an audio device, so Eternal Voice can sleep when none are.
 
 use super::devices;
-use super::stream::Event;
-use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use super::engine::Signal;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::*;
 use windows::Win32::Foundation::{CloseHandle, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::*;
@@ -11,30 +11,6 @@ use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
 use windows::core::{BOOL, GUID, Interface, PCWSTR, PWSTR, Ref, Result, implement};
-
-/// Wakes the watcher thread and tells it what to look at again.
-pub struct Signal {
-    pub event: Event,
-    pub devices_changed: AtomicBool,
-    pub sessions_changed: AtomicBool,
-    /// Devices that came or went. One that did both looks the same, but whatever had it open lost it.
-    pub restarted: Mutex<Vec<String>>,
-}
-
-impl Signal {
-    pub fn new() -> Result<Arc<Self>> {
-        Ok(Arc::new(Self {
-            event: Event::new()?,
-            devices_changed: AtomicBool::new(true),
-            sessions_changed: AtomicBool::new(true),
-            restarted: Mutex::default(),
-        }))
-    }
-    pub fn devices(&self) {
-        self.devices_changed.store(true, Release);
-        self.event.set();
-    }
-}
 
 #[implement(IMMNotificationClient)]
 pub struct DeviceEvents(pub Arc<Signal>);
