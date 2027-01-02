@@ -3,7 +3,6 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use windows::Win32::System::SystemInformation::GetLocalTime;
 
 static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
 
@@ -21,13 +20,31 @@ pub fn write(args: std::fmt::Arguments) {
     if let Some(Some(file)) = FILE.get()
         && let Ok(mut file) = file.lock()
     {
-        let t = unsafe { GetLocalTime() };
-        let _ = writeln!(
-            file,
-            "{}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}  {args}",
-            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
-        );
+        let _ = writeln!(file, "{}  {args}", now());
     }
+}
+
+#[cfg(windows)]
+fn now() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn now() -> String {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        libc::localtime_r(&(since.as_secs() as libc::time_t), &mut t);
+        t
+    };
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, since.subsec_millis()
+    )
 }
 
 #[macro_export]

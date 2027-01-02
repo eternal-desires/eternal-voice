@@ -269,7 +269,43 @@ pub fn icons(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
 
+/// Glyphs in the icon font. On Linux, that's Lucide, which comes with the app.
+#[cfg(target_os = "linux")]
+pub mod icon {
+    pub const ADD: &str = "\u{E13D}";
+    pub const CLOSE: &str = "\u{E1B2}";
+    pub const SETTINGS: &str = "\u{E154}";
+    pub const MIC: &str = "\u{E118}";
+    pub const MIC_OFF: &str = "\u{E119}";
+    pub const EDIT: &str = "\u{E1F9}";
+    pub const DELETE: &str = "\u{E18E}";
+    pub const PLAY: &str = "\u{E13C}";
+    pub const STOP: &str = "\u{E167}";
+    pub const LOOP: &str = "\u{E146}";
+    pub const MORE: &str = "\u{E0B6}";
+    pub const OTHERS: &str = "\u{E1A4}";
+    pub const HEADPHONES: &str = "\u{E0F1}";
+    pub const WARNING: &str = "\u{E193}";
+    pub const BACK: &str = "\u{E048}";
+    pub const BOLT: &str = "\u{E1B4}";
+    pub const SEARCH: &str = "\u{E151}";
+    pub const VOLUME: &str = "\u{E1AB}";
+    pub const DOWN: &str = "\u{E06D}";
+    pub const LEFT: &str = "\u{E06E}";
+    pub const RIGHT: &str = "\u{E06F}";
+    pub const TUNE: &str = "\u{E29A}";
+    pub const SMALL_TILES: &str = "\u{E0E9}";
+    pub const LARGE_TILES: &str = "\u{E4FF}";
+    pub const LIST: &str = "\u{E106}";
+    pub const APPS: &str = "\u{E426}";
+    pub const KEYBOARD: &str = "\u{E284}";
+    pub const POWER: &str = "\u{E140}";
+    pub const UPDATE: &str = "\u{E145}";
+    pub const COLORS: &str = "\u{E1DD}";
+}
+
 /// Glyphs in Windows' own icon font.
+#[cfg(windows)]
 pub mod icon {
     pub const ADD: &str = "\u{E710}";
     pub const CLOSE: &str = "\u{E711}";
@@ -296,10 +332,57 @@ pub mod icon {
     pub const SMALL_TILES: &str = "\u{E80A}";
     pub const LARGE_TILES: &str = "\u{F0E2}";
     pub const LIST: &str = "\u{E8FD}";
+    pub const APPS: &str = "\u{ECAA}";
+    pub const KEYBOARD: &str = "\u{E765}";
+    pub const POWER: &str = "\u{E7E8}";
+    pub const UPDATE: &str = "\u{E895}";
+    pub const COLORS: &str = "\u{E790}";
+}
+
+/// Uses the desktop's own font, and icons that come with the app.
+#[cfg(target_os = "linux")]
+fn fonts() -> FontDefinitions {
+    // egui's fonts stay as the last resort, in case the system has none.
+    let mut fonts = FontDefinitions::default();
+    let spare = fonts.families[&FontFamily::Proportional].clone();
+    let bold = FontFamily::Name("bold".into());
+    let icons = FontFamily::Name("icons".into());
+    fonts.families.insert(bold.clone(), spare.clone());
+    fonts.families.insert(icons.clone(), spare);
+    let mut add = |name: &str, data: FontData, family: FontFamily| {
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        fonts.families.entry(family).or_default().insert(0, name.into());
+    };
+    let (normal, heavy) = (system_font("regular"), system_font("bold"));
+    // One file that covers every weight looks better with the bold text not quite that bold.
+    let in_one = normal.is_some() && normal.as_ref().map(|f| &f.0) == heavy.as_ref().map(|f| &f.0);
+    for (name, font, weight, family) in
+        [("system", normal, 400.0, FontFamily::Proportional), ("system-bold", heavy, 620.0, bold)]
+    {
+        let Some((file, index)) = font else { continue };
+        let Ok(bytes) = std::fs::read(file) else { continue };
+        let coords = if in_one { VariationCoords::new([(b"wght", weight)]) } else { VariationCoords::default() };
+        let data = FontData { index, ..FontData::from_owned(bytes) };
+        add(name, data.tweak(FontTweak { coords, ..Default::default() }), family);
+    }
+    add("lucide", FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES), icons);
+    fonts
+}
+
+/// Finds the file of a font that suits the desktop, and which of the fonts in it that is.
+#[cfg(target_os = "linux")]
+fn system_font(weight: &str) -> Option<(std::path::PathBuf, u32)> {
+    let wanted = format!("Adwaita Sans,Inter,Cantarell,Noto Sans,sans-serif:{weight}");
+    let found = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", &wanted]).output().ok()?;
+    let found = String::from_utf8(found.stdout).ok()?;
+    let (file, index) = found.split_once('\n')?;
+    // The upper half says which weight of a font that has them all in one.
+    Some((file.into(), index.trim().parse::<u32>().ok()? & 0xFFFF))
 }
 
 /// Uses the fonts that come with Windows. Bahnschrift is a DIN face, like the lettering on
 /// audio gear, and it covers every weight in one file.
+#[cfg(windows)]
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::empty();
     let windows = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());

@@ -1,84 +1,25 @@
-//! The window talks to the background app over a named pipe: one request, one answer, repeat.
+//! The window talks to the background app over a named pipe, or a socket on Linux: one request, one
+//! answer, repeat.
 
 use crate::app::App;
 use crate::model::{Command, Request, Response};
-use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
-use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
-use windows::Win32::System::Pipes::*;
-use windows::core::HSTRING;
 
-fn pipe_name() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    format!(r"\\.\pipe\eternal-voice-{user}{}", crate::instance())
-}
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+use pipe as sys;
+#[cfg(target_os = "linux")]
+mod socket;
+#[cfg(target_os = "linux")]
+use socket as sys;
 
-/// The listening end. Holding it is also what makes this the only running copy.
-pub struct Server(File);
+pub use sys::Server;
+use sys::Pipe;
 
-impl Server {
-    /// Fails when another copy of Eternal Voice is already running.
-    pub fn claim() -> Option<Self> {
-        create(true).ok().map(Self)
-    }
-
-    pub fn run(self, app: Arc<App>) {
-        let mut next = Some(self.0);
-        let _ = std::thread::Builder::new().name("pipe".into()).spawn(move || {
-            loop {
-                let pipe = match next.take().map_or_else(|| create(false), Ok) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        crate::log!("pipe: {e}");
-                        std::thread::sleep(Duration::from_secs(1));
-                        continue;
-                    }
-                };
-                if !accept(&pipe) {
-                    continue;
-                }
-                // Have the next one ready before talking to this client, so nobody finds it missing.
-                next = create(false).ok();
-                let app = app.clone();
-                let _ = std::thread::Builder::new()
-                    .name("client".into())
-                    .spawn(move || serve(pipe, app));
-            }
-        });
-    }
-}
-
-fn create(first: bool) -> Result<File> {
-    let mut access = PIPE_ACCESS_DUPLEX;
-    if first {
-        access |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-    }
-    let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-    unsafe {
-        let name = HSTRING::from(pipe_name());
-        let h = CreateNamedPipeW(&name, access, mode, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, None);
-        if h == INVALID_HANDLE_VALUE {
-            return Err(Error::last_os_error());
-        }
-        Ok(File::from_raw_handle(h.0))
-    }
-}
-
-fn accept(pipe: &File) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    let h = windows::Win32::Foundation::HANDLE(pipe.as_raw_handle());
-    match unsafe { ConnectNamedPipe(h, None) } {
-        Ok(()) => true,
-        // The client was faster than us, which is fine.
-        Err(e) => e.code() == ERROR_PIPE_CONNECTED.to_hresult(),
-    }
-}
-
-fn serve(mut pipe: File, app: Arc<App>) {
+fn serve(mut pipe: Pipe, app: Arc<App>) {
     let mut window = false;
     while let Ok(request) = receive::<Request>(&mut pipe) {
         window |= request.window;
@@ -91,7 +32,7 @@ fn serve(mut pipe: File, app: Arc<App>) {
     }
 }
 
-fn send(pipe: &mut File, message: &impl serde::Serialize) -> Result<()> {
+fn send(pipe: &mut Pipe, message: &impl serde::Serialize) -> Result<()> {
     let body = serde_json::to_vec(message)?;
     let mut packet = Vec::with_capacity(body.len() + 4);
     packet.extend((body.len() as u32).to_le_bytes());
@@ -99,7 +40,7 @@ fn send(pipe: &mut File, message: &impl serde::Serialize) -> Result<()> {
     pipe.write_all(&packet)
 }
 
-fn receive<T: serde::de::DeserializeOwned>(pipe: &mut File) -> Result<T> {
+fn receive<T: serde::de::DeserializeOwned>(pipe: &mut Pipe) -> Result<T> {
     let mut len = [0; 4];
     pipe.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len);
@@ -111,21 +52,12 @@ fn receive<T: serde::de::DeserializeOwned>(pipe: &mut File) -> Result<T> {
     Ok(serde_json::from_slice(&body)?)
 }
 
-pub struct Client(File);
+pub struct Client(Pipe);
 
 impl Client {
     /// `None` when Eternal Voice isn't running.
     pub fn connect() -> Option<Self> {
-        let name = pipe_name();
-        loop {
-            match File::options().read(true).write(true).open(&name) {
-                Ok(pipe) => return Some(Self(pipe)),
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => return None,
-            }
-        }
+        sys::connect().map(Self)
     }
 
     /// Keeps trying for a while, for when Eternal Voice is only just starting.

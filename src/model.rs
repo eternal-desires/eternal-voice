@@ -330,6 +330,9 @@ pub enum Command {
     Settings(Settings),
     Learn(BindTarget),
     CancelLearn,
+    /// The window heard a key for the keybind that's being set, because the background app can't.
+    #[cfg(target_os = "linux")]
+    Learned(Bind),
     ClearBind(BindTarget),
     StartWithWindows(bool),
     CheckForUpdates,
@@ -373,11 +376,26 @@ pub struct Status {
     /// Files still being added.
     pub importing: usize,
     pub start_with_windows: bool,
+    pub keys: Keys,
     pub update: Update,
     /// Milliseconds from launch until keybinds worked.
     pub ready_in: f32,
     /// Counts up each time the window is asked to come forward.
     pub focus: u64,
+}
+
+/// How keys reach Eternal Voice while another app has the focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Keys {
+    /// It sees all of them itself.
+    #[default]
+    Direct,
+    /// The desktop passes on those that the user agreed to.
+    #[cfg(target_os = "linux")]
+    Desktop,
+    /// They don't.
+    #[cfg(target_os = "linux")]
+    Missing,
 }
 
 /// How far along updating is.

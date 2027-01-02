@@ -89,6 +89,11 @@ fn pick(
     }
 }
 
+/// Whether files can be dropped onto the window.
+pub fn takes_files() -> bool {
+    true
+}
+
 pub fn open_url(url: &str) {
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);

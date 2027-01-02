@@ -34,7 +34,12 @@ pub const STYLES: [Style; 11] = [
     style("Ember", [32.0, 35.0, 39.0], [255.0, 190.0, 38.0], Some([255.0, 190.0, 38.0])),
 ];
 
-/// The exe carries every style as an icon of its own. This is the number of the first one.
+/// Centre x and half height of each bar, as fractions of the icon.
+const BARS: [(f32, f32); 4] = [(0.235, 0.085), (0.412, 0.205), (0.588, 0.315), (0.765, 0.135)];
+
+/// The exe carries every style as an icon of its own. This is the number of the first one. Only
+/// Windows has icons inside of programs.
+#[allow(dead_code)]
 pub const RESOURCE: usize = 101;
 
 /// The original icon. Straight RGBA, top row first.
@@ -48,8 +53,6 @@ pub fn render_style(size: usize, muted: bool, style: usize) -> Vec<u8> {
     const UNLIT: [f32; 3] = [120.0, 128.0, 136.0];
     const RED: [f32; 3] = [229.0, 57.0, 53.0];
     let look = &STYLES[style % STYLES.len()];
-    // Centre x, half height, as fractions of the icon.
-    const BARS: [(f32, f32); 4] = [(0.235, 0.085), (0.412, 0.205), (0.588, 0.315), (0.765, 0.135)];
     const SAMPLES: usize = 4;
 
     let (pad, bars, edge) = if muted { (UNLIT, INK, None) } else { (look.pad, look.bars, look.edge) };
@@ -88,6 +91,29 @@ pub fn render_style(size: usize, muted: bool, style: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+/// One of the `STYLES` as a drawing, which Linux desktops can show at any size.
+#[allow(dead_code)]
+pub fn svg(style: usize) -> String {
+    use std::fmt::Write;
+    let look = &STYLES[style % STYLES.len()];
+    let color = |c: [f32; 3]| format!("#{:02x}{:02x}{:02x}", c[0] as u8, c[1] as u8, c[2] as u8);
+    let mut out = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1000\">\n");
+    // All of it in thousandths of the icon.
+    let mut rect = |x: f32, y: f32, half: (f32, f32), radius: f32, fill: [f32; 3]| {
+        let [x, y, w, h] = [x - half.0, y - half.1, half.0 * 2.0, half.1 * 2.0].map(|v| (v * 1000.0).round());
+        let (r, fill) = ((radius * 1000.0).round(), color(fill));
+        let _ = writeln!(out, "  <rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"{r}\" fill=\"{fill}\"/>");
+    };
+    rect(0.5, 0.5, (0.47, 0.47), 0.2, look.edge.unwrap_or(look.pad));
+    if look.edge.is_some() {
+        rect(0.5, 0.5, (0.43, 0.43), 0.165, look.pad);
+    }
+    for (x, half) in BARS {
+        rect(x, 0.5, (0.058, half), 0.058, look.bars);
+    }
+    out + "</svg>\n"
 }
 
 /// Whether a point lies inside a rounded box centred on the origin.

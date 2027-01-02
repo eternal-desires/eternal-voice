@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- Eternal Voice runs on Linux. It makes its own virtual microphone there, with PipeWire or PulseAudio, so there's no
+  driver to install. Keybinds come straight from the keyboard if you allow that, or else from the desktop. See the README
+  for how to build and install it.
+
 ## 1.5.0
 
 Codename: Chameleon

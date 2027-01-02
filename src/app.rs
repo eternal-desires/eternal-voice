@@ -53,6 +53,7 @@ struct State {
     notices: VecDeque<Notice>,
     next_notice: u64,
     start_with_windows: bool,
+    keys: Keys,
     update: Update,
     ready_in: f32,
     focus: u64,
@@ -79,7 +80,7 @@ impl App {
     pub fn new(
         dir: PathBuf,
         nudge: impl Fn(Nudge) + Send + Sync + 'static,
-    ) -> windows::core::Result<Arc<Self>> {
+    ) -> crate::audio::Result<Arc<Self>> {
         let (config, problem) = load(&dir);
         let engine = Engine::start(selection(&config.settings))?;
         let (save, saves) = channel();
@@ -96,6 +97,7 @@ impl App {
                 notices: VecDeque::new(),
                 next_notice: 1,
                 start_with_windows: false,
+                keys: Keys::default(),
                 update: Update::default(),
                 ready_in: 0.0,
                 focus: 0,
@@ -133,7 +135,7 @@ impl App {
     /// Notices when an app that has a profile opens or closes, and when devices come and go.
     fn follow_apps(&self) {
         let moved = &self.engine.shared.devices_moved;
-        // Windows only tells administrators about new processes, so everyone else has to look.
+        // Systems only tell administrators about new processes, so everyone else has to look.
         const LOOK_AGAIN: u32 = 2000;
         let mut again = true;
         loop {
@@ -178,15 +180,23 @@ impl App {
         self.lock().start_with_windows = on;
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn set_keys(&self, keys: Keys) {
+        self.lock().keys = keys;
+    }
+
+    #[cfg(windows)]
     pub fn set_update(&self, update: Update) {
         self.lock().update = update;
     }
 
+    #[cfg(windows)]
     pub fn updates_itself(&self) -> bool {
         self.lock().config.settings.auto_update
     }
 
     /// Whether nobody would notice if the app went away for a moment.
+    #[cfg(windows)]
     pub fn is_idle(&self) -> bool {
         let mut s = self.lock();
         s.live.retain(|l| !l.voice.is_over());
@@ -201,6 +211,8 @@ impl App {
         self.lock().notice(kind, text);
     }
 
+    /// On Linux, the sound server looks after devices that were asleep.
+    #[cfg(windows)]
     pub fn wake(&self) {
         self.engine.wake();
     }
@@ -229,9 +241,38 @@ impl App {
     }
 
     /// Watching the mouse costs something with every movement, so only do it when needed.
+    #[cfg(windows)]
     pub fn needs_mouse(&self) -> bool {
         let s = self.lock();
         s.learning.is_some() || s.binds.iter().any(|(b, _)| keys::is_mouse(b.key))
+    }
+
+    /// Every shortcut of every board and what it's for, for a desktop that passes them on. It asks the
+    /// user about each new one, so that had better not happen whenever they pick another board.
+    #[cfg(target_os = "linux")]
+    pub fn shortcuts(&self) -> Vec<(Bind, String)> {
+        let s = self.lock();
+        let c = &s.config;
+        if !c.settings.binds_on {
+            return vec![];
+        }
+        let mut all: Vec<(Bind, String)> = Vec::new();
+        let mut add = |bind: Option<Bind>, what: String| {
+            let Some(bind) = bind else { return };
+            match all.iter_mut().find(|(b, _)| *b == bind) {
+                Some((_, others)) => *others = format!("{others}, {what}"),
+                None => all.push((bind, what)),
+            }
+        };
+        add(c.settings.stop_all, "Stop all sounds".into());
+        add(c.settings.mute_mic, "Mute your microphone".into());
+        for board in &c.boards {
+            add(board.bind, format!("Switch to {}", board.name));
+            for sound in &board.sounds {
+                add(sound.bind, format!("Play {}", sound.name));
+            }
+        }
+        all
     }
 
     pub fn change_settings(&self, f: impl FnOnce(&mut Settings)) {
@@ -396,6 +437,7 @@ impl App {
                 profile: s.profile,
                 importing: s.importing,
                 start_with_windows: s.start_with_windows,
+                keys: s.keys,
                 update: s.update.clone(),
                 ready_in: s.ready_in,
                 focus: s.focus,
@@ -430,6 +472,18 @@ impl App {
             Command::CancelLearn => {
                 s.learning = None;
                 return (self.nudge)(Nudge::Refresh);
+            }
+            #[cfg(target_os = "linux")]
+            Command::Learned(bind) => {
+                if s.learning.is_none() {
+                    return;
+                }
+                if keys::linux::is_for_typing(bind) {
+                    let text = "Your desktop would take that key away from every other app. Add Ctrl or Alt, or use one like F8.";
+                    return s.notice(NoticeKind::Problem, text.into());
+                }
+                drop(s);
+                return self.key(KeyEvent::Down(bind));
             }
             Command::CheckForUpdates => return update::ask(update::Ask::Check),
             Command::InstallUpdate => return update::ask(update::Ask::Install),
@@ -571,7 +625,7 @@ impl App {
             let exe = std::env::current_exe().unwrap_or_default();
             if let Err(e) = crate::autostart::set(&exe, on) {
                 crate::log!("autostart: {e}");
-                let text = format!("Couldn't change whether Eternal Voice starts with Windows: {e}");
+                let text = format!("Couldn't change whether Eternal Voice starts when you sign in: {e}");
                 app.notify(NoticeKind::Problem, text);
             }
             app.set_start_with_windows(crate::autostart::is_on());

@@ -1,7 +1,7 @@
 //! Turning any audio file into 48 kHz stereo.
 //!
 //! Symphonia reads the usual formats, and libopus decodes Opus, which Symphonia only unpacks.
-//! Windows' own decoder handles the rest, such as WMA.
+//! Windows' own decoder handles the rest, such as WMA. On Linux, ffmpeg does, if it's installed.
 
 use super::resample::Resampler;
 use super::stream::RATE;
@@ -30,7 +30,7 @@ pub fn decode(path: &Path, mut sink: impl FnMut(&[Frame]) -> bool) -> Result<(),
         // It broke off partway through, which is common in trimmed downloads. Keep what played.
         Err(_) if heard.get() => Ok(()),
         Err(reason) => {
-            with_windows(path, &mut counted).map_err(|_| reason)?;
+            with_system(path, &mut counted).map_err(|_| reason)?;
             if heard.get() { Ok(()) } else { silent() }
         }
     }
@@ -208,7 +208,48 @@ fn to_stereo(raw: &[f32], channels: usize, out: &mut Vec<Frame>) {
     }
 }
 
-fn with_windows(path: &Path, sink: &mut dyn FnMut(&[Frame]) -> bool) -> windows::core::Result<()> {
+#[cfg(target_os = "linux")]
+fn with_system(path: &Path, sink: &mut dyn FnMut(&[Frame]) -> bool) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    // Saying that it's a file keeps ffmpeg from reading anything else into an odd name.
+    let mut input = std::ffi::OsString::from("file:");
+    input.push(path);
+    let rate = RATE.to_string();
+    let mut ffmpeg = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "quiet", "-protocol_whitelist", "file", "-i"])
+        .arg(input)
+        .args(["-vn", "-ac", "2", "-ar", &rate, "-f", "f32le", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut out = std::io::BufReader::with_capacity(1 << 16, ffmpeg.stdout.take().ok_or("no output")?);
+    let (mut bytes, mut frames) = (vec![0u8; 1 << 16], Vec::<Frame>::new());
+    let mut enough = false;
+    while !enough {
+        let mut chunk = out.by_ref().take(bytes.len() as u64);
+        let mut count = 0;
+        while let Ok(n @ 1..) = chunk.read(&mut bytes[count..]) {
+            count += n;
+        }
+        if count == 0 {
+            break;
+        }
+        let (numbers, _) = bytes[..count].as_chunks::<4>();
+        frames.clear();
+        frames.extend(numbers.as_chunks::<2>().0.iter().map(|f| f.map(f32::from_le_bytes)));
+        enough = !sink(&frames);
+    }
+    if enough {
+        let _ = ffmpeg.kill();
+    }
+    let end = ffmpeg.wait().map_err(|e| e.to_string())?;
+    if enough || end.success() { Ok(()) } else { Err("ffmpeg can't read it either".into()) }
+}
+
+#[cfg(windows)]
+fn with_system(path: &Path, sink: &mut dyn FnMut(&[Frame]) -> bool) -> windows::core::Result<()> {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::core::HSTRING;
     super::devices::init_com();

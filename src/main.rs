@@ -7,17 +7,26 @@
 
 mod app;
 mod audio;
+#[cfg_attr(target_os = "linux", path = "linux/autostart.rs")]
 mod autostart;
+#[cfg_attr(target_os = "linux", path = "linux/background.rs")]
 mod background;
+#[cfg(windows)]
 mod cable;
 #[cfg(test)]
+#[cfg_attr(target_os = "linux", path = "linux/e2e.rs")]
 mod e2e;
 mod icon;
+#[cfg_attr(target_os = "linux", path = "linux/install.rs")]
 mod install;
 mod ipc;
 mod keys;
 mod log;
 mod model;
+#[cfg(target_os = "linux")]
+#[path = "linux/portal.rs"]
+mod portal;
+#[cfg_attr(target_os = "linux", path = "linux/update.rs")]
 mod update;
 mod window;
 
@@ -25,7 +34,6 @@ use ipc::{Client, Server};
 use model::Command;
 use std::path::PathBuf;
 use std::time::Duration;
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,6 +49,7 @@ fn main() {
             // Started from the Run list. Mostly the logon task was quicker and this copy just ends.
             start(false, false);
         }
+        #[cfg(windows)]
         ["hand-over", ref rest @ ..] => {
             let shown = rest.contains(&"--window");
             let result = update::hand_over(shown);
@@ -61,8 +70,12 @@ fn main() {
     }
 }
 
-/// A copy called something like "EternalVoice-Setup.exe" installs itself when it's opened.
+/// A copy called something like "EternalVoice-Setup.exe" installs itself when it's opened. Linux has
+/// no such habit, so there it takes the word "install".
 fn is_setup() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("setup"))
 }
@@ -78,7 +91,11 @@ fn start(show_window: bool, updated: bool) {
     let Some(server) = Server::claim() else {
         if show_window && let Some(mut client) = Client::wait(Duration::from_secs(3)) {
             // The user clicked this copy, so it has to pass on the right to take focus.
-            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
             let _ = client.tell(Command::ShowWindow);
         }
         return;
@@ -89,6 +106,7 @@ fn start(show_window: bool, updated: bool) {
     if std::env::args().any(|a| a == "--backup") {
         log!("started by the Run list, not by the logon task");
     }
+    #[cfg(windows)]
     if update::install_waiting(show_window) {
         return;
     }
@@ -113,8 +131,18 @@ fn tell(command: Command) {
 fn data_dir() -> PathBuf {
     match std::env::var_os("ETERNAL_VOICE_DATA") {
         Some(dir) => dir.into(),
-        None => PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Eternal Voice"),
+        None => own_folder(),
     }
+}
+
+#[cfg(windows)]
+fn own_folder() -> PathBuf {
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Eternal Voice")
+}
+
+#[cfg(target_os = "linux")]
+fn own_folder() -> PathBuf {
+    install::user_folder("XDG_DATA_HOME", ".local/share").join("eternal-voice")
 }
 
 /// Keeps a copy that uses `ETERNAL_VOICE_DATA` apart from the user's own.

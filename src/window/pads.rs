@@ -190,7 +190,8 @@ impl Window {
         }
         let c = rect.center();
         let p = ui.painter();
-        p.text(c - vec2(0.0, 16.0), Align2::CENTER_CENTER, "Drop sound files here, or click to choose", bold(18.0), look.ink);
+        let text = if super::system::takes_files() { "Drop sound files here, or click to choose" } else { "Click to choose sound files" };
+        p.text(c - vec2(0.0, 16.0), Align2::CENTER_CENTER, text, bold(18.0), look.ink);
         let formats = "MP3, WAV, OGG, FLAC, M4A, Opus and more. The sound of a video works too.";
         p.text(c + vec2(0.0, 12.0), Align2::CENTER_CENTER, formats, regular(13.5), look.ink_soft);
         if r.clicked() {

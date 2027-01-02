@@ -1,5 +1,9 @@
 //! Keyboard shortcuts: what they are, what they're called, and when one has been pressed.
 
+#[cfg(target_os = "linux")]
+#[path = "linux/keys.rs"]
+pub mod linux;
+
 use serde::{Deserialize, Serialize};
 
 pub const CTRL: u8 = 1;
@@ -10,6 +14,8 @@ pub const WIN: u8 = 8;
 /// Keys are identified by where they sit on the keyboard, not by what they type. That way the
 /// number pad stays the number pad, whatever Num Lock or the language setting says.
 /// The high byte holds the prefix that some keys send; mouse buttons use 0xF0.
+/// These are the numbers that Windows uses. Linux has its own, which are turned into these, so that
+/// the settings mean the same on both.
 pub type Key = u16;
 
 pub const MOUSE_MIDDLE: Key = 0xF003;
@@ -24,6 +30,7 @@ pub struct Bind {
     pub key: Key,
 }
 
+#[cfg(windows)]
 pub fn is_mouse(key: Key) -> bool {
     key >> 8 == 0xF0
 }
@@ -42,7 +49,8 @@ impl Bind {
     /// The parts of the shortcut as printed on the keys, e.g. ["Ctrl", "Num 1"].
     pub fn parts(self) -> Vec<String> {
         let mut parts = Vec::new();
-        for (bit, name) in [(CTRL, "Ctrl"), (SHIFT, "Shift"), (ALT, "Alt"), (WIN, "Win")] {
+        const WIN_KEY: &str = if cfg!(windows) { "Win" } else { "Super" };
+        for (bit, name) in [(CTRL, "Ctrl"), (SHIFT, "Shift"), (ALT, "Alt"), (WIN, WIN_KEY)] {
             if self.mods & bit != 0 {
                 parts.push(name.to_string());
             }
@@ -66,6 +74,17 @@ fn key_name(key: Key) -> String {
         PAUSE => return "Pause".into(),
         _ => {}
     }
+    printed(key).unwrap_or_else(|| format!("Key {key:X}"))
+}
+
+#[cfg(target_os = "linux")]
+fn printed(key: Key) -> Option<String> {
+    linux::name(key).map(Into::into)
+}
+
+/// What Windows calls the key.
+#[cfg(windows)]
+fn printed(key: Key) -> Option<String> {
     let extended = (key >> 8 == 0xE0) as i32;
     let mut buf = [0u16; 64];
     let n = unsafe {
@@ -76,15 +95,15 @@ fn key_name(key: Key) -> String {
     };
     let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
     if name.is_empty() {
-        return format!("Key {key:X}");
+        return None;
     }
     // Windows shouts some names ("NUM LOCK", "BACKSPACE"). Keep letters and F-keys as they are.
     if name.len() > 3 && name.chars().all(|c| !c.is_lowercase()) {
         let mut chars = name.chars();
         let first = chars.next().unwrap_or_default();
-        return first.to_string() + &chars.as_str().to_lowercase();
+        return Some(first.to_string() + &chars.as_str().to_lowercase());
     }
-    name
+    Some(name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +124,7 @@ pub struct Tracker {
 const REPEAT: u64 = 1200;
 
 impl Tracker {
-    /// `really_down` asks Windows about a modifier, to catch one whose release was never seen.
+    /// `really_down` asks the system about a modifier, to catch one whose release was never seen.
     pub fn event(
         &mut self,
         key: Key,
